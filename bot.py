@@ -1,0 +1,2056 @@
+# -*- coding: utf-8 -*-
+"""
+Div Realm Telegram Bot
+Python 3.10+
+Install: pip install -r requirements.txt
+Run with BOT_TOKEN, ADMIN_ID and DB_PATH environment variables.
+"""
+import os
+import re
+import time
+import random
+import sqlite3
+import logging
+from pathlib import Path
+from html import escape
+from contextlib import closing
+
+import telebot
+from telebot import types
+from telebot.apihelper import ApiTelegramException
+
+# Load private .env settings before reading configuration.
+ENV_FILE = Path(__file__).resolve().with_name(".env")
+if ENV_FILE.is_file():
+    for raw_line in ENV_FILE.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key:
+            os.environ.setdefault(key, value)
+
+BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
+ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or "0")
+DB_PATH = os.getenv("DB_PATH", "/opt/div_realm/div_realm.sqlite3")
+ASSET_DIR = Path(__file__).resolve().parent / "assets"
+
+CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
+CARD_OWNER = os.getenv("CARD_OWNER", "").strip()
+GEM_PACKAGE = 1000
+GEM_PRICE_TOMAN = 50000
+GEM_TO_SOULS = 100000
+
+ATTACK_COOLDOWN = 14
+MIN_DAMAGE = 10
+MAX_DAMAGE = 20
+SOULS_PER_DAMAGE = 3
+REVIVE_SECONDS = 300
+HEAL_AMOUNT = 30
+MAX_HP = 400
+HEAL_REFILL_SECONDS = 120
+VAULT_STEP = 100
+LEVEL_SOULS = 400
+WEAPONS = {
+    "خنجر زنگ‌زده": {"price": 0, "currency": "souls", "damage": (10, 20), "emoji": "🗡", "ammo": 0, "ammo_price": 0, "image": "weapons/dagger.jpg", "description": "سلاح آغازین؛ مهمات نامحدود."},
+    "تفنگ شکاری": {"price": 30000, "currency": "souls", "damage": (60, 85), "emoji": "🔫", "ammo": 1, "ammo_price": 90, "image": "weapons/shotgun.jpg", "description": "تفنگ قدرتمند برای شروع نبردهای جدی."},
+    "تفنگ جنگی": {"price": 70000, "currency": "souls", "damage": (85, 115), "emoji": "🎯", "ammo": 1, "ammo_price": 130, "image": "weapons/rifle.jpg", "description": "تفنگ جنگی با دقت و قدرت بیشتر."},
+    "تفنگ سنگین": {"price": 150000, "currency": "souls", "damage": (115, 150), "emoji": "💥", "ammo": 1, "ammo_price": 180, "image": "weapons/heavy_gun.jpg", "description": "سلاح سنگین برای واردکردن آسیب بالا."},
+    "تفنگ اژدها": {"price": 1000, "currency": "gems", "damage": (160, 210), "emoji": "🐉", "ammo": 1, "ammo_price": 350, "image": "weapons/dragon_gun.jpg", "description": "تفنگ افسانه‌ای با قدرت اژدها."},
+    "تفنگ پادشاه دیو": {"price": 1700, "currency": "gems", "damage": (220, 280), "emoji": "👑", "ammo": 1, "ammo_price": 600, "image": "weapons/demon_king_gun.jpg", "description": "قوی‌ترین سلاح قلمرو دیو."},
+}
+
+# Legacy weapons remain recognized so existing players do not lose their equipment.
+for _legacy_name, _legacy_damage in {
+    "شمشیر آهنی": (13, 23), "تبر جنگی": (15, 26), "نیزه فولادی": (17, 28),
+    "شمشیر آتشین": (20, 32), "داس سایه": (23, 36), "تبر خونین": (26, 40),
+    "تیغه اژدها": (30, 45), "شمشیر پادشاه دیو": (35, 52),
+}.items():
+    WEAPONS.setdefault(_legacy_name, {"price": 0, "currency": "souls", "damage": _legacy_damage, "emoji": "⚔️", "ammo": 0, "ammo_price": 0, "image": "weapons/dagger.jpg", "description": "تجهیز قدیمی بازیکن."})
+
+SKIN_WEAPONS = [
+    "تفنگ شکاری", "تفنگ جنگی", "تفنگ سنگین", "تفنگ اژدها", "تفنگ پادشاه دیو"
+]
+_SKIN_NAMES = [
+    ["شعله سرخ", "یخ‌بندان", "سم سبز", "طلای سلطنتی", "آذرخش", "ابسیدین", "ستاره شب"],
+    ["استتار جنگل", "کویر سرخ", "یخ قطبی", "خونین", "پالس برقی", "طلایی", "خلأ"],
+    ["گدازه", "یخچال", "خطر زرد", "فولاد سیاه", "دوزخ", "پلاسما", "فرمانروا"],
+    ["اژدهای یاقوتی", "اژدهای کبود", "اژدهای زمردی", "اژدهای سایه", "مروارید", "طوفان", "آسمانی"],
+    ["تاج خون", "سایه پادشاه", "تخت زرین", "چاه خلأ", "آتش جهنم", "کیهانی", "فرّه دیو"]
+]
+_SKIN_BONUSES = [5, 10, 15, 20, 25, 30, 35]
+_SKIN_PRICES = [9000, 11000, 13000, 15000, 17000, 19000, 22000]
+SKIN_CATALOG = {}
+for _wi, _weapon in enumerate(SKIN_WEAPONS):
+    for _si, _name in enumerate(_SKIN_NAMES[_wi]):
+        _key = f"skin_{_wi+1}_{_si+1}"
+        SKIN_CATALOG[_key] = {
+            "weapon": _weapon,
+            "name": _name,
+            "bonus": _SKIN_BONUSES[_si],
+            "price": _SKIN_PRICES[_si],
+            "image": f"weapon_skins/{['shotgun', 'battle_rifle', 'heavy_gun', 'dragon_gun', 'demon_king_gun'][_wi]}/{_key}.jpg"
+        }
+del _wi, _si, _weapon, _name, _key
+
+CROPS = {
+    "wheat": {"name": "گندم", "emoji": "🌾", "hours": 6, "yield": 10, "seed_price": 100, "image": "crops/wheat.jpg"},
+    "vegetables": {"name": "سبزیجات", "emoji": "🥬", "hours": 12, "yield": 25, "seed_price": 200, "image": "crops/vegetables.jpg"},
+    "corn": {"name": "ذرت", "emoji": "🌽", "hours": 18, "yield": 40, "seed_price": 300, "image": "crops/corn.jpg"},
+}
+
+SOLDIER_TYPES = {
+    "infantry": {"name": "پیاده‌نظام", "price": 8000, "currency": "souls", "damage": (4, 8), "food": 1, "image": "soldiers/infantry.jpg"},
+    "archer": {"name": "کماندار", "price": 18000, "currency": "souls", "damage": (8, 14), "food": 1, "image": "soldiers/archer.jpg"},
+    "armored": {"name": "زره‌پوش", "price": 35000, "currency": "souls", "damage": (12, 20), "food": 2, "image": "soldiers/armored.jpg"},
+    "commander": {"name": "فرمانده", "price": 70000, "currency": "souls", "damage": (18, 28), "food": 3, "image": "soldiers/armored.jpg"},
+    "legendary": {"name": "سرباز افسانه‌ای", "price": 1500, "currency": "gems", "damage": (35, 50), "food": 4, "image": "soldiers/legendary.jpg"},
+    "dragon_rider": {"name": "اژدهاسوار افسانه‌ای", "price": 3000, "currency": "gems", "damage": (60, 85), "food": 5, "image": "soldiers/demon_lord.jpg"},
+}
+
+HEALTH_UPGRADES = {100: (150, "souls", 15000), 150: (200, "souls", 30000), 200: (250, "souls", 60000), 250: (300, "gems", 100), 300: (350, "gems", 200), 350: (400, "gems", 400)}
+
+CHANNEL_USERNAME = "@DivRealm"
+HUNT_INTERVAL = 12 * 60 * 60
+DEMON_ITEMS = {
+    "inferno": ("ارباب آتش", "legendary", "gems", 700, 0),
+    "frost": ("فرمانروای یخ", "epic", "souls", 180000, 1),
+    "void": ("پادشاه خلأ", "legendary", "gems", 900, 2),
+    "blood": ("دیو خون", "rare", "souls", 65000, 3),
+    "wraith": ("شبح زنجیرشده", "rare", "souls", 50000, 4),
+    "assassin": ("قاتل سایه", "epic", "gems", 250, 5),
+    "abyss": ("هسته مغاک", "legendary", "gems", 800, 6),
+    "lich": ("شاه مردگان", "epic", "souls", 160000, 7),
+    "dragon": ("اژدهای جهنمی", "epic", "gems", 350, 8),
+    "queen": ("ملکه شب", "rare", "souls", 80000, 9),
+    "samurai": ("سامورایی نفرین‌شده", "rare", "souls", 70000, 10),
+    "winged": ("فرشته سقوط‌کرده", "epic", "gems", 300, 11),
+    "elf": ("بانوی تاریکی", "rare", "souls", 90000, 12),
+    "iceking": ("نگهبان یخی", "epic", "gems", 280, 13),
+    "beast": ("گرگ مغاک", "rare", "souls", 60000, 14),
+    "emperor": ("امپراتور جهنم", "legendary", "gems", 1000, 15),
+}
+SHADOW_ITEMS = {
+    "shadow_blade": ("تیغه سایه", "rare", "souls", 55000, 5),
+    "dark_crown": ("تاج تاریکی", "epic", "gems", 220, 2),
+    "soul_chain": ("زنجیر روح", "rare", "souls", 70000, 4),
+    "abyss_orb": ("گوی مغاک", "legendary", "gems", 500, 6),
+    "night_mask": ("نقاب شب", "common", "souls", 25000, 1),
+    "raven": ("کلاغ شوم", "epic", "souls", 140000, 7),
+    "hellfire": ("شعله دوزخ", "epic", "gems", 260, 0),
+    "moon_shard": ("تکه ماه سیاه", "common", "souls", 30000, 12),
+}
+
+
+if not BOT_TOKEN:
+    raise RuntimeError("BOT_TOKEN تنظیم نشده است. متغیر محیطی BOT_TOKEN را تنظیم کنید.")
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)s | %(message)s"
+)
+log = logging.getLogger("div_realm")
+bot = telebot.TeleBot(BOT_TOKEN, parse_mode="HTML", threaded=True)
+
+
+def db():
+    conn = sqlite3.connect(DB_PATH, timeout=30)
+    conn.row_factory = sqlite3.Row
+    return conn
+
+
+def columns(conn, table):
+    return {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+
+
+def ensure_column(conn, table, name, definition):
+    if name not in columns(conn, table):
+        conn.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+
+
+def init_db():
+    os.makedirs(os.path.dirname(DB_PATH) or ".", exist_ok=True)
+    with closing(db()) as conn:
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS players (
+                user_id INTEGER PRIMARY KEY,
+                username TEXT DEFAULT '',
+                first_name TEXT DEFAULT '',
+                souls INTEGER DEFAULT 20000,
+                gems INTEGER DEFAULT 50,
+                vault INTEGER DEFAULT 0,
+                hp INTEGER DEFAULT 100,
+                heals INTEGER DEFAULT 10,
+                last_healed REAL DEFAULT 0,
+                death_time REAL DEFAULT 0,
+                weapon TEXT DEFAULT 'خنجر زنگ‌زده',
+                armor TEXT DEFAULT 'خرقه کهنه',
+                level INTEGER DEFAULT 1,
+                xp INTEGER DEFAULT 0,
+                shots INTEGER DEFAULT 0,
+                wins INTEGER DEFAULT 0,
+                last_shot REAL DEFAULT 0,
+                level_souls INTEGER DEFAULT 0,
+                ammo INTEGER DEFAULT 0,
+                land_level INTEGER DEFAULT 0,
+                wheat INTEGER DEFAULT 0,
+                food INTEGER DEFAULT 0,
+                soldiers INTEGER DEFAULT 0,
+                active_at REAL DEFAULT 0,
+                max_hp INTEGER DEFAULT 100,
+                land_plots INTEGER DEFAULT 1
+            )
+        """)
+        # Safe migrations for databases created by earlier Div Realm versions.
+        migrations = {
+            "username": "TEXT DEFAULT ''",
+            "first_name": "TEXT DEFAULT ''",
+            "souls": "INTEGER DEFAULT 20000",
+            "gems": "INTEGER DEFAULT 50",
+            "vault": "INTEGER DEFAULT 0",
+            "hp": "INTEGER DEFAULT 100",
+            "heals": "INTEGER DEFAULT 10",
+            "last_healed": "REAL DEFAULT 0",
+            "death_time": "REAL DEFAULT 0",
+            "weapon": "TEXT DEFAULT 'خنجر زنگ‌زده'",
+            "armor": "TEXT DEFAULT 'خرقه کهنه'",
+            "level": "INTEGER DEFAULT 1",
+            "xp": "INTEGER DEFAULT 0",
+            "shots": "INTEGER DEFAULT 0",
+            "wins": "INTEGER DEFAULT 0",
+            "last_shot": "REAL DEFAULT 0",
+            "level_souls": "INTEGER DEFAULT 0",
+            "ammo": "INTEGER DEFAULT 0",
+            "land_level": "INTEGER DEFAULT 0",
+            "wheat": "INTEGER DEFAULT 0",
+            "food": "INTEGER DEFAULT 0",
+            "soldiers": "INTEGER DEFAULT 0",
+            "active_at": "REAL DEFAULT 0",
+            "max_hp": "INTEGER DEFAULT 100",
+            "land_plots": "INTEGER DEFAULT 1",
+        }
+        for name, definition in migrations.items():
+            ensure_column(conn, "players", name, definition)
+        conn.execute("UPDATE players SET max_hp=100 WHERE max_hp IS NULL OR max_hp<100")
+        conn.execute("UPDATE players SET land_plots=MAX(1, land_level+1) WHERE land_plots IS NULL OR land_plots<1")
+        conn.execute("UPDATE players SET land_plots=MAX(land_plots, land_level+1)")
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS receipts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                gems INTEGER NOT NULL DEFAULT 1000,
+                amount INTEGER NOT NULL DEFAULT 50000,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at REAL DEFAULT 0,
+                reviewed_at REAL DEFAULT 0
+            )
+        """)
+        for name, definition in {
+            "gems": "INTEGER NOT NULL DEFAULT 1000",
+            "amount": "INTEGER NOT NULL DEFAULT 50000",
+            "status": "TEXT NOT NULL DEFAULT 'pending'",
+            "created_at": "REAL DEFAULT 0",
+            "reviewed_at": "REAL DEFAULT 0",
+        }.items():
+            ensure_column(conn, "receipts", name, definition)
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS farm_crops (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                crop_type TEXT NOT NULL,
+                planted_at REAL NOT NULL,
+                ready_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_farm_crops_user ON farm_crops(user_id);
+            CREATE TABLE IF NOT EXISTS soldier_units (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                soldier_type TEXT NOT NULL,
+                recruited_at REAL NOT NULL,
+                last_fed REAL NOT NULL,
+                hungry_since REAL DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_soldier_units_user ON soldier_units(user_id);
+            CREATE TABLE IF NOT EXISTS clans (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                name TEXT NOT NULL UNIQUE,
+                owner_id INTEGER NOT NULL,
+                created_at REAL DEFAULT 0,
+                food INTEGER DEFAULT 0,
+                soldiers INTEGER DEFAULT 0,
+                wins INTEGER DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS clan_members (
+                user_id INTEGER PRIMARY KEY,
+                clan_id INTEGER NOT NULL,
+                role TEXT DEFAULT 'member',
+                joined_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS clan_invites (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                clan_id INTEGER NOT NULL,
+                inviter INTEGER NOT NULL,
+                invitee INTEGER NOT NULL,
+                status TEXT DEFAULT 'pending',
+                created_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS clan_battles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                attacker_clan INTEGER NOT NULL,
+                defender_clan INTEGER NOT NULL,
+                challenger_id INTEGER NOT NULL,
+                status TEXT DEFAULT 'pending',
+                winner_clan INTEGER DEFAULT 0,
+                created_at REAL NOT NULL,
+                resolved_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS user_states (
+                user_id INTEGER PRIMARY KEY, state TEXT NOT NULL, payload TEXT DEFAULT '', updated_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS player_collectibles (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER NOT NULL, kind TEXT NOT NULL,
+                item_key TEXT NOT NULL, acquired_at REAL NOT NULL, source TEXT DEFAULT 'shop',
+                UNIQUE(user_id, kind, item_key)
+            );
+            CREATE TABLE IF NOT EXISTS demon_hunts (
+                id INTEGER PRIMARY KEY AUTOINCREMENT, chat_id INTEGER NOT NULL, message_id INTEGER DEFAULT 0,
+                item_key TEXT NOT NULL, answer TEXT NOT NULL, created_at REAL NOT NULL,
+                expires_at REAL NOT NULL, winner_id INTEGER DEFAULT 0, active INTEGER DEFAULT 1
+            );
+            CREATE TABLE IF NOT EXISTS app_settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            CREATE TABLE IF NOT EXISTS ui_owners (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(chat_id,message_id));
+        """)
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS weapon_skin_inventory (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                skin_key TEXT NOT NULL,
+                acquired_at REAL NOT NULL,
+                gifted_once INTEGER DEFAULT 0,
+                gifted_to INTEGER DEFAULT 0
+            );
+            CREATE INDEX IF NOT EXISTS idx_weapon_skin_owner
+                ON weapon_skin_inventory(user_id);
+            CREATE TABLE IF NOT EXISTS weapon_skin_stock (
+                month_key TEXT NOT NULL,
+                skin_key TEXT NOT NULL,
+                sold_count INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(month_key, skin_key)
+            );
+            CREATE TABLE IF NOT EXISTS player_weapon_skin (
+                user_id INTEGER NOT NULL,
+                weapon_key TEXT NOT NULL,
+                inventory_id INTEGER NOT NULL,
+                PRIMARY KEY(user_id, weapon_key)
+            );
+        """)
+        # Convert legacy aggregate soldier counts to individual units once, without deleting old data.
+        for legacy in conn.execute("SELECT user_id, soldiers FROM players WHERE soldiers>0").fetchall():
+            existing = conn.execute("SELECT COUNT(*) FROM soldier_units WHERE user_id=?", (legacy["user_id"],)).fetchone()[0]
+            if existing == 0:
+                now = time.time()
+                count = min(int(legacy["soldiers"]), 500)
+                conn.executemany(
+                    "INSERT INTO soldier_units(user_id,soldier_type,recruited_at,last_fed,hungry_since) VALUES(?,'infantry',?,?,0)",
+                    [(legacy["user_id"], now, now) for _ in range(count)]
+                )
+        conn.commit()
+
+
+def get_player(user, conn=None):
+    own = conn is None
+    conn = conn or db()
+    try:
+        row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+        if row is None:
+            conn.execute("""
+                INSERT INTO players (user_id, username, first_name, souls, hp, max_hp, land_plots, active_at)
+                VALUES (?, ?, ?, 20000, 100, 100, 1, ?)
+            """, (user.id, user.username or "", user.first_name or "بازیکن", time.time()))
+            conn.commit()
+            row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+        else:
+            conn.execute(
+                "UPDATE players SET username=?, first_name=?, active_at=? WHERE user_id=?",
+                (user.username or "", user.first_name or "بازیکن", time.time(), user.id)
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+        return row
+    finally:
+        if own:
+            conn.close()
+
+
+def refresh_player(user_id):
+    with closing(db()) as conn:
+        row = conn.execute("SELECT * FROM players WHERE user_id=?", (user_id,)).fetchone()
+        if row is None:
+            return None
+        now = time.time()
+        updates = {}
+        if row["death_time"] and now - float(row["death_time"]) >= REVIVE_SECONDS:
+            updates["hp"] = int(row["max_hp"] if "max_hp" in row.keys() else 100)
+            updates["death_time"] = 0
+        if row["heals"] <= 0 and row["last_healed"] and now - float(row["last_healed"]) >= HEAL_REFILL_SECONDS:
+            updates["heals"] = 10
+            updates["last_healed"] = 0
+        if updates:
+            sets = ", ".join(f"{key}=?" for key in updates)
+            conn.execute(
+                f"UPDATE players SET {sets} WHERE user_id=?",
+                (*updates.values(), user_id)
+            )
+            conn.commit()
+            row = conn.execute("SELECT * FROM players WHERE user_id=?", (user_id,)).fetchone()
+        return row
+
+
+def main_keyboard(chat_type="private"):
+    """In groups keep section buttons out of the profile; use text commands instead."""
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    if chat_type == "private":
+        kb.add(types.InlineKeyboardButton("🎒 انبار", callback_data="menu:inventory"),
+               types.InlineKeyboardButton("🏆 رتبه‌بندی", callback_data="menu:leaderboard"))
+        kb.add(types.InlineKeyboardButton("📖 راهنما", callback_data="menu:help"),
+               types.InlineKeyboardButton("🏦 خزانه", callback_data="menu:vault"))
+        kb.add(types.InlineKeyboardButton("💎 خرید جم", callback_data="menu:gems"),
+               types.InlineKeyboardButton("⚔️ فروشگاه اسلحه", callback_data="menu:shop"))
+        kb.add(types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health"),
+               types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
+        kb.add(types.InlineKeyboardButton("🌾 زمین کشاورزی", callback_data="section:farm"))
+        kb.add(types.InlineKeyboardButton("👹 فروشگاه دیو شیطان", callback_data="menu:demon"),
+               types.InlineKeyboardButton("🌑 شاپ سایه", callback_data="menu:shadow"))
+        kb.add(types.InlineKeyboardButton("📚 کلکسیون من", callback_data="collection:mine"))
+        kb.add(types.InlineKeyboardButton("🎨 اسکین اسلحه", callback_data="skin:menu"))
+    else:
+        kb.add(types.InlineKeyboardButton("🏆 رتبه‌بندی", callback_data="menu:leaderboard"),
+               types.InlineKeyboardButton("📖 راهنما", callback_data="menu:help"))
+    return kb
+
+
+def back_keyboard():
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
+    return kb
+
+
+def vault_keyboard():
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("➕ واریز ۱۰۰ روح", callback_data="vault:deposit"),
+        types.InlineKeyboardButton("➖ برداشت ۱۰۰ روح", callback_data="vault:withdraw"),
+    )
+    kb.add(
+        types.InlineKeyboardButton("📥 واریز همه روح", callback_data="vault:deposit_all"),
+        types.InlineKeyboardButton("📤 برداشت همه روح", callback_data="vault:withdraw_all"),
+    )
+    kb.add(types.InlineKeyboardButton("🔄 تبدیل ۱۰۰۰ جم به ۵۰٬۰۰۰ روح", callback_data="convert:gems"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
+    return kb
+
+
+def shop_keyboard():
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    for weapon, info in WEAPONS.items():
+        if info["price"]:
+            currency = "جم" if info.get("currency") == "gems" else "روح"
+            label = f"{info['emoji']} {weapon} — {fmt_num(info['price'])} {currency} | {info['damage'][0]}-{info['damage'][1]}"
+            kb.add(types.InlineKeyboardButton("🔍 " + label, callback_data="weapon:view:" + weapon))
+    kb.add(types.InlineKeyboardButton("🎯 خرید ۲۰ فشنگ", callback_data="ammo:buy:20"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+    return kb
+
+
+def fmt_num(value):
+    return f"{int(value):,}".replace(",", "٬")
+
+
+def safe_name(row):
+    # Battle reports show display names only: never usernames or numeric IDs.
+    return escape((row["first_name"] or "بازیکن").strip())
+
+
+def profile_text(row):
+    return (
+        "👹 <b>شناسنامه جنگجوی دیو</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👤 نام: <b>{escape((row['first_name'] or 'بازیکن').strip())}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"⭐ سطح: <b>{row['level']}</b>  |  ✨ پیشرفت لول: <b>{fmt_num(row['level_souls'])}/{LEVEL_SOULS}</b> روح\n"
+        f"❤️ جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
+        f"🩸 هیل: <b>{row['heals']}</b>\n"
+        f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
+        f"🛡 زره: <b>{escape(row['armor'])}</b>\n"
+        f"🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>\n"
+        f"🌾 زمین: <b>{row['land_plots']}</b> | 🌱 گندم: <b>{row['wheat']}</b>\n"
+        f"🍖 غذا: <b>{row['food']}</b> | 🪖 سرباز: <b>{row['soldiers']}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
+        f"🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
+        f"💎 جم: <b>{fmt_num(row['gems'])}</b>\n"
+        f"🎯 تعداد شلیک: <b>{fmt_num(row['shots'])}</b>\n"
+        f"🏆 پیروزی: <b>{fmt_num(row['wins'])}</b>\n"
+        "━━━━━━━━━━━━━━━━━━"
+    )
+
+
+def send_profile(chat_id, user):
+    get_player(user)
+    row = refresh_player(user.id)
+    caption = profile_text(row)
+    # Show the Telegram account avatar when the player has a profile photo.
+    try:
+        photos = bot.get_user_profile_photos(user.id, limit=1)
+        if photos.total_count and photos.photos:
+            photo_id = photos.photos[0][-1].file_id
+            sent=bot.send_photo(chat_id, photo_id, caption=caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
+            with closing(db()) as conn:
+                conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user.id)); conn.commit()
+            return
+    except ApiTelegramException as exc:
+        log.info("Profile photo unavailable for %s: %s", user.id, exc)
+    sent=bot.send_message(chat_id, caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
+    with closing(db()) as conn:
+        conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user.id)); conn.commit()
+
+
+def send_menu(chat_id, name="جنگجو"):
+    bot.send_message(
+        chat_id,
+        f"👹 <b>به قلمرو تاریک دیو خوش آمدی، {name}!</b>\n\n"
+        "از منوی زیر بخش موردنظرت رو انتخاب کن.\n"
+        "برای دیدن شناسنامه‌ات بنویس: <code>دیو من</code>",
+        reply_markup=main_keyboard(bot.get_chat(chat_id).type)
+    )
+
+
+@bot.message_handler(commands=["start"])
+def start(message):
+    if message.chat.type == "private" and not channel_member(message.from_user.id):
+        send_join_gate(message.chat.id); return
+    send_profile(message.chat.id, message.from_user)
+
+
+@bot.message_handler(commands=["me", "profile"])
+def profile_command(message):
+    send_profile(message.chat.id, message.from_user)
+
+
+@bot.message_handler(commands=["help"])
+def help_command(message):
+    show_help(message.chat.id)
+
+
+def show_help(chat_id):
+    bot.send_message(
+        chat_id,
+        "📖 <b>راهنمای قلمرو دیو</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "👹 برای دیدن پروفایل: <code>دیو من</code>\n"
+        "🎁 هر حساب فقط در اولین ثبت‌نام ۲۰٬۰۰۰ روح هدیه می‌گیرد.\n"
+        "⚔️ برای حمله در گروه، روی پیام بازیکن ریپلای کن و بنویس:\n"
+        " <code>دیو دیو</code> یا <code>دیو شلیک</code>\n"
+        f"⏳ فاصله شلیک موفق: {ATTACK_COOLDOWN} ثانیه\n"
+        f"💥 قدرت هر شلیک: {MIN_DAMAGE} تا {MAX_DAMAGE} دمیج\n"
+        f"👻 پاداش: هر دمیج {SOULS_PER_DAMAGE} روح\n"
+        "🏦 در خزانه می‌توانی ۱۰۰ روح یا همه موجودی را جابه‌جا کنی.\n"
+        "⭐ هر ۴۰۰ روح پاداش حمله، یک سطح به تو اضافه می‌کند.\n"
+        "⚔️ از فروشگاه با روح‌ها اسلحه‌های قوی‌تر و مهمات بخر.\n"
+        "🛒 در گروه: دیو شاپ، دیو انبار، دیو خزانه، دیو زمین، دیو قبیله، دیو سرباز، دیو سلامت.\n"
+        "🌱 در زمین گندم (۶ساعت)، سبزیجات (۱۲ساعت) و ذرت (۱۸ساعت) بکار و برداشت کن.\n"
+        "🪖 سربازها هر ۱۲ ساعت غذا مصرف می‌کنند؛ ۴۸ ساعت بی‌غذایی باعث فرارشان می‌شود.\n"
+        "🏰 ساخت قبیله: دیو قبیله ساخت نام | معاون: ریپلای + دیو معاون | جنگ: ریپلای به عضو رقیب + دیو جنگ قبیله.\n"
+        "❤️ حداکثر جان را تا ۴۰۰ ارتقا بده؛ مراحل اولیه با روح و مراحل بالاتر با جم.\n"
+        "🩸 هیل، ۳۰ جان اضافه می‌کند.\n"
+        "💎 بسته خرید: ۱۰۰۰ جم = ۵۰٬۰۰۰ تومان\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "⚠️ شلیک فقط در گروه و با ریپلای کار می‌کند.",
+        reply_markup=back_keyboard()
+    )
+
+
+@bot.message_handler(commands=["addgem", "delgem", "addsouls", "delsouls", "player"])
+def admin_commands(message):
+    if message.from_user.id != ADMIN_ID or ADMIN_ID == 0:
+        return
+    parts = message.text.split()
+    cmd = parts[0].split("@")[0]
+    if cmd == "/player":
+        if len(parts) != 2 or not parts[1].isdigit():
+            bot.reply_to(message, "فرمت: <code>/player USER_ID</code>")
+            return
+        with closing(db()) as conn:
+            row = conn.execute("SELECT * FROM players WHERE user_id=?", (int(parts[1]),)).fetchone()
+        if not row:
+            bot.reply_to(message, "این بازیکن هنوز ثبت نشده است.")
+        else:
+            bot.reply_to(message, profile_text(row))
+        return
+    if len(parts) != 3 or not parts[1].lstrip("-").isdigit() or not parts[2].isdigit():
+        bot.reply_to(message, f"فرمت: <code>{cmd} USER_ID AMOUNT</code>")
+        return
+    uid, amount = int(parts[1]), int(parts[2])
+    if amount <= 0:
+        bot.reply_to(message, "مقدار باید بیشتر از صفر باشد.")
+        return
+    field = "gems" if "gem" in cmd else "souls"
+    sign = 1 if cmd in ("/addgem", "/addsouls") else -1
+    with closing(db()) as conn:
+        row = conn.execute(f"SELECT {field} FROM players WHERE user_id=?", (uid,)).fetchone()
+        if not row:
+            bot.reply_to(message, "بازیکن پیدا نشد؛ ابتدا باید /start را برای ربات بزند.")
+            return
+        if sign < 0 and row[field] < amount:
+            bot.reply_to(message, "موجودی بازیکن کافی نیست.")
+            return
+        conn.execute(f"UPDATE players SET {field}={field}+? WHERE user_id=?", (sign * amount, uid))
+        conn.commit()
+        new_value = conn.execute(f"SELECT {field} FROM players WHERE user_id=?", (uid,)).fetchone()[field]
+    bot.reply_to(message, f"✅ انجام شد.\nموجودی جدید: <b>{fmt_num(new_value)}</b>")
+
+
+@bot.message_handler(content_types=["photo"])
+def receipt_photo(message):
+    # A photo is treated as a receipt only after the user has explicitly started the purchase flow.
+    with closing(db()) as conn:
+        pending = conn.execute(
+            "SELECT id FROM receipts WHERE user_id=? AND status='awaiting_photo' ORDER BY id DESC LIMIT 1",
+            (message.from_user.id,)
+        ).fetchone()
+        if not pending:
+            return
+        receipt_id = pending["id"]
+        conn.execute(
+            "UPDATE receipts SET status='pending', created_at=? WHERE id=?",
+            (time.time(), receipt_id)
+        )
+        conn.commit()
+    if ADMIN_ID == 0:
+        bot.reply_to(message, "رسید ثبت شد، اما شناسه مدیر هنوز تنظیم نشده است.")
+        return
+    caption = (
+        "🧾 <b>رسید خرید جم</b>\n"
+        f"شماره درخواست: <code>#{receipt_id}</code>\n"
+        f"بازیکن: {message.from_user.first_name or 'بازیکن'}\n"
+        f"شناسه: <code>{message.from_user.id}</code>\n"
+        f"مبلغ اعلام‌شده توسط بازیکن: <b>{fmt_num(receipt_amount_for_id(receipt_id))} تومان</b>\n"
+        "برای تأیید، دکمه تأیید را بزنید و مبلغ واقعی واریزی را در چت مدیر ارسال کنید.\n"
+        "⚠️ مبلغ اعلامی بازیکن ملاک واریز نیست."
+    )
+    kb = types.InlineKeyboardMarkup()
+    kb.row(
+        types.InlineKeyboardButton("✅ تأیید و واریز جم", callback_data=f"receipt:ok:{receipt_id}"),
+        types.InlineKeyboardButton("❌ رد رسید", callback_data=f"receipt:no:{receipt_id}")
+    )
+    try:
+        bot.send_photo(ADMIN_ID, message.photo[-1].file_id, caption=caption, reply_markup=kb)
+        bot.reply_to(message, "✅ رسیدت برای مدیر ارسال شد. بعد از بررسی دستی نتیجه اعلام می‌شود.")
+    except ApiTelegramException as exc:
+        log.exception("Could not forward receipt: %s", exc)
+        bot.reply_to(message, "ارسال رسید به مدیر ناموفق بود. مدیر باید یک بار به ربات /start بدهد.")
+
+
+@bot.callback_query_handler(func=lambda call: True)
+def global_callback_access_guard(call):
+    # This first-registered guard protects private membership and any menu message
+    # whose owner has been recorded. Returning False lets the intended handler run.
+    if call.message and call.message.chat.type == "private" and not channel_member(call.from_user.id):
+        bot.answer_callback_query(call.id,"ابتدا عضو کانال شو.",show_alert=True)
+        send_join_gate(call.message.chat.id)
+        return True
+    if call.message:
+        with closing(db()) as conn:
+            owner=conn.execute("SELECT user_id FROM ui_owners WHERE chat_id=? AND message_id=?",(call.message.chat.id,call.message.message_id)).fetchone()
+        if owner and int(owner["user_id"])!=call.from_user.id:
+            bot.answer_callback_query(call.id,"این منو برای بازیکن دیگری است؛ منوی خودت را با /start باز کن.",show_alert=True)
+            return True
+    return False
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("receipt:"))
+def receipt_callback(call):
+    if call.from_user.id != ADMIN_ID or ADMIN_ID == 0:
+        bot.answer_callback_query(call.id, "این دکمه فقط برای مدیر است.", show_alert=True); return
+    try:
+        _, action, raw_id = call.data.split(":"); rid=int(raw_id)
+    except Exception:
+        bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True); return
+    with closing(db()) as conn:
+        rec=conn.execute("SELECT * FROM receipts WHERE id=?",(rid,)).fetchone()
+        if not rec or rec["status"]!="pending":
+            bot.answer_callback_query(call.id,"این درخواست قبلاً بررسی شده است.",show_alert=True); return
+        if action=="ok":
+            conn.execute("UPDATE receipts SET status='awaiting_admin_amount' WHERE id=?",(rid,)); conn.commit()
+            bot.answer_callback_query(call.id,"مبلغ واقعی را برای ربات بفرست.")
+            bot.send_message(ADMIN_ID, f"💰 مبلغ واقعی رسید #{rid} را به تومان بفرست.\nفرمت: <code>/confirmreceipt {rid} مبلغ</code>\nمثال: <code>/confirmreceipt {rid} 500000</code>")
+            return
+        elif action=="no":
+            conn.execute("UPDATE receipts SET status='rejected',reviewed_at=? WHERE id=?",(time.time(),rid)); conn.commit()
+            try: bot.send_message(rec["user_id"],f"رسید شماره #{rid} توسط مدیر رد شد.")
+            except ApiTelegramException: pass
+            bot.answer_callback_query(call.id,"رسید رد شد.")
+        else:
+            bot.answer_callback_query(call.id,"عملیات نامعتبر است.",show_alert=True); return
+    try: bot.edit_message_reply_markup(call.message.chat.id,call.message.message_id,reply_markup=None)
+    except ApiTelegramException: pass
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("vault:") or call.data.startswith("convert:"))
+def economy_callback(call):
+    user = call.from_user
+    get_player(user)
+    action = call.data.split(":", 1)[1]
+    with closing(db()) as conn:
+        row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+        if action in ("deposit", "deposit_all"):
+            amount = min(VAULT_STEP, int(row["souls"])) if action == "deposit" else int(row["souls"])
+            if amount <= 0:
+                bot.answer_callback_query(call.id, "موجودی کیف پولت خالی است.", show_alert=True); return
+            conn.execute("UPDATE players SET souls=souls-?, vault=vault+? WHERE user_id=?", (amount, amount, user.id))
+            msg = f"✅ {fmt_num(amount)} روح به خزانه واریز شد."
+        elif action in ("withdraw", "withdraw_all"):
+            amount = min(VAULT_STEP, int(row["vault"])) if action == "withdraw" else int(row["vault"])
+            if amount <= 0:
+                bot.answer_callback_query(call.id, "موجودی خزانه خالی است.", show_alert=True); return
+            conn.execute("UPDATE players SET souls=souls+?, vault=vault-? WHERE user_id=?", (amount, amount, user.id))
+            msg = f"✅ {fmt_num(amount)} روح از خزانه برداشت شد."
+        elif action == "gems":
+            if row["gems"] < 1000:
+                bot.answer_callback_query(call.id, "برای تبدیل، حداقل ۱۰۰۰ جم لازم داری.", show_alert=True); return
+            conn.execute("UPDATE players SET gems=gems-1000, souls=souls+? WHERE user_id=?", (GEM_TO_SOULS, user.id))
+            msg = "🔄 ۱۰۰۰ جم به ۵۰٬۰۰۰ روح تبدیل شد."
+        else:
+            return
+        conn.commit()
+        updated = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+    bot.answer_callback_query(call.id, "انجام شد.")
+    bot.edit_message_text(
+        msg + "\n\n" + f"👻 کیف پول: <b>{fmt_num(updated['souls'])}</b>\n" + f"🏦 خزانه: <b>{fmt_num(updated['vault'])}</b>\n" + f"💎 جم: <b>{fmt_num(updated['gems'])}</b>",
+        call.message.chat.id, call.message.message_id, reply_markup=vault_keyboard()
+    )
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("nav:"))
+def navigation_callback(call):
+    if call.data == "nav:main":
+        get_player(call.from_user)
+        row = refresh_player(call.from_user.id)
+        bot.answer_callback_query(call.id)
+        try:
+            bot.edit_message_text(profile_text(row), call.message.chat.id, call.message.message_id, reply_markup=main_keyboard(call.message.chat.type))
+        except ApiTelegramException:
+            bot.send_message(call.message.chat.id, profile_text(row), reply_markup=main_keyboard(call.message.chat.type))
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("shop:"))
+def shop_callback(call):
+    # Compatibility handler for old shop callback payloads.
+    user = call.from_user
+    get_player(user)
+    weapon = call.data.split(":", 2)[2]
+    buy_weapon(call, weapon)
+
+
+def buy_weapon(call, weapon):
+    user = call.from_user
+    info = WEAPONS.get(weapon)
+    if not info:
+        bot.answer_callback_query(call.id, "این سلاح وجود ندارد.", show_alert=True); return
+    currency = info.get("currency", "souls")
+    field = "gems" if currency == "gems" else "souls"
+    with closing(db()) as conn:
+        row = conn.execute(f"SELECT {field}, weapon FROM players WHERE user_id=?", (user.id,)).fetchone()
+        if row["weapon"] == weapon:
+            bot.answer_callback_query(call.id, "این سلاح همین الان دستته.", show_alert=True); return
+        if int(row[field]) < int(info["price"]):
+            bot.answer_callback_query(call.id, f"موجودی کافی نداری؛ قیمت {fmt_num(info['price'])} {('جم' if currency == 'gems' else 'روح')} است.", show_alert=True); return
+        conn.execute(f"UPDATE players SET {field}={field}-?, weapon=?, ammo=0 WHERE user_id=?", (info["price"], weapon, user.id))
+        conn.commit()
+        balance = int(row[field]) - int(info["price"])
+    bot.answer_callback_query(call.id, "سلاح خریداری و تجهیز شد!")
+    bot.send_message(call.message.chat.id, f"✅ <b>{escape(weapon)}</b> تجهیز شد.\nموجودی باقی‌مانده: <b>{fmt_num(balance)} {'جم' if currency == 'gems' else 'روح'}</b>", reply_markup=shop_keyboard())
+
+
+def begin_purchase_for_user(chat_id, user):
+    get_player(user)
+    with closing(db()) as conn:
+        conn.execute("INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at", (user.id, "gem_amount", "", time.time()))
+        conn.commit()
+    bot.send_message(
+        chat_id,
+        "💎 <b>خرید جم با مبلغ دلخواه</b>\n━━━━━━━━━━━━━━━━━━\n"
+        "هرچقدر پول پرداخت کنید، به همان نسبت جم برایتان واریز می‌شود.\n"
+        "💰 نرخ تبدیل: هر ۵۰٬۰۰۰ تومان = ۱٬۰۰۰ جم\n"
+        f"💳 شماره کارت: <code>{CARD_NUMBER}</code>\n👤 به نام: <b>{CARD_OWNER}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\nمبلغی را که می‌خواهی پرداخت کنی فقط به عدد و به تومان بفرست؛ سپس عکس رسید را ارسال کن.\n"
+        "⚠️ مقدار نهایی جم فقط پس از بررسی و تأیید مدیر واریز می‌شود.",
+        reply_markup=back_keyboard()
+    )
+
+
+def begin_purchase(message):
+    begin_purchase_for_user(message.chat.id, message.from_user)
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("menu:"))
+def main_menu_callback(call):
+    user = call.from_user
+    chat_id = call.message.chat.id
+    action = call.data.split(":", 1)[1]
+    get_player(user)
+    bot.answer_callback_query(call.id)
+
+    if action == "inventory":
+        send_section(chat_id, "inventory", user.id)
+    elif action == "leaderboard":
+        with closing(db()) as conn:
+            rows = conn.execute(
+                "SELECT first_name, username, level, xp, wins FROM players "
+                "ORDER BY level DESC, xp DESC, wins DESC LIMIT 10"
+            ).fetchall()
+        lines = ["🏆 <b>ده جنگجوی برتر</b>", "━━━━━━━━━━━━━━━━━━"]
+        for i, row in enumerate(rows, 1):
+            name = row["first_name"] or "بازیکن"
+            lines.append(f"{i}. <b>{name}</b> — سطح {row['level']} | پیروزی {row['wins']}")
+        if not rows:
+            lines.append("هنوز بازیکنی ثبت نشده است.")
+        bot.send_message(chat_id, "\n".join(lines), reply_markup=back_keyboard())
+    elif action == "help":
+        show_help(chat_id)
+    elif action == "vault":
+        send_section(chat_id, "vault", user.id)
+    elif action == "gems":
+        if call.message.chat.type == "private":
+            begin_purchase_for_user(chat_id, user)
+        else:
+            try:
+                bot.send_message(user.id, "💎 برای خرید جم، ادامه مراحل را در گفت‌وگوی خصوصی انجام بده.")
+                begin_purchase_for_user(user.id, user)
+            except ApiTelegramException:
+                bot.send_message(chat_id, "برای خرید جم، ابتدا ربات را در پیوی باز کن و /start بزن.")
+    elif action == "shop":
+        send_section(chat_id, "shop", user.id)
+    elif action == "demon":
+        show_collectible_shop(chat_id,user.id,"demon")
+    elif action == "shadow":
+        show_collectible_shop(chat_id,user.id,"shadow")
+
+
+def handle_attack(message):
+    if message.chat.type not in ("group", "supergroup"):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        bot.reply_to(message, "برای شلیک باید روی پیام بازیکن موردنظر ریپلای کنی.")
+        return
+    attacker = message.from_user
+    target = message.reply_to_message.from_user
+    if attacker.is_bot or target.is_bot:
+        bot.reply_to(message, "ربات‌ها هدف حمله نیستند.")
+        return
+    if attacker.id == target.id:
+        bot.reply_to(message, "نمی‌تونی به خودت شلیک کنی!")
+        return
+    get_player(attacker)
+    get_player(target)
+    a = refresh_player(attacker.id)
+    t = refresh_player(target.id)
+    now = time.time()
+    if a["hp"] <= 0 or a["death_time"]:
+        remaining = max(0, REVIVE_SECONDS - int(now - float(a["death_time"] or now)))
+        bot.reply_to(message, f"💀 هنوز در دوران مرگ هستی. {remaining} ثانیه تا احیا.")
+        return
+    if t["hp"] <= 0 or t["death_time"]:
+        bot.reply_to(message, "💀 این بازیکن هنوز در دوران احیاست.")
+        return
+    wait = ATTACK_COOLDOWN - int(now - float(a["last_shot"] or 0))
+    if wait > 0:
+        bot.reply_to(message, f"⏳ برای شلیک بعدی <b>{wait}</b> ثانیه صبر کن.")
+        return
+    weapon_stats = WEAPONS.get(a["weapon"], WEAPONS["خنجر زنگ‌زده"])
+    if weapon_stats.get("ammo", 0) and int(a["ammo"]) < weapon_stats["ammo"]:
+        bot.reply_to(message, "🎯 مهماتت تموم شده! برای خرید فشنگ بنویس: <code>دیو شاپ</code>")
+        return
+    weapon_damage = random.randint(*weapon_stats["damage"])
+
+    # Apply the equipped skin bonus to weapon damage only.
+    with closing(db()) as conn:
+        active_skin = conn.execute(
+            "SELECT i.skin_key FROM player_weapon_skin p "
+            "JOIN weapon_skin_inventory i ON i.id=p.inventory_id "
+            "WHERE p.user_id=? AND p.weapon_key=? AND i.user_id=?",
+            (attacker.id, a["weapon"], attacker.id)
+        ).fetchone()
+
+    if active_skin:
+        skin_spec = SKIN_CATALOG.get(active_skin["skin_key"])
+        if skin_spec and skin_spec["weapon"] == a["weapon"]:
+            weapon_damage = int(round(
+                weapon_damage * (100 + skin_spec["bonus"]) / 100
+            ))
+
+    soldier_damage = 0
+    with closing(db()) as conn:
+        troop_rows = conn.execute("SELECT soldier_type FROM soldier_units WHERE user_id=?", (attacker.id,)).fetchall()
+    for troop in troop_rows:
+        troop_spec = SOLDIER_TYPES.get(troop['soldier_type'], SOLDIER_TYPES['infantry'])
+        soldier_damage += random.randint(*troop_spec['damage'])
+    damage = weapon_damage + soldier_damage
+    reward = damage * SOULS_PER_DAMAGE
+    loot = min(max(1, damage // 5), int(t["souls"]))
+    new_hp = max(0, int(t["hp"]) - damage)
+    death_time = now if new_hp <= 0 else 0
+    with closing(db()) as conn:
+        conn.execute(
+            "UPDATE players SET last_shot=?, shots=shots+1, souls=souls+?, xp=xp+?, level_souls=level_souls+?, ammo=MAX(0, ammo-?) WHERE user_id=?",
+            (now, reward + loot, damage, reward, weapon_stats.get("ammo", 0), attacker.id)
+        )
+        conn.execute(
+            "UPDATE players SET hp=?, death_time=?, souls=souls-? WHERE user_id=?",
+            (new_hp, death_time, loot, target.id)
+        )
+        if new_hp <= 0:
+            conn.execute("UPDATE players SET wins=wins+1 WHERE user_id=?", (attacker.id,))
+        # Each 400 souls earned from attack rewards grants one level.
+        progress = conn.execute("SELECT level_souls FROM players WHERE user_id=?", (attacker.id,)).fetchone()[0]
+        gained_levels = int(progress) // LEVEL_SOULS
+        if gained_levels:
+            conn.execute("UPDATE players SET level=level+?, level_souls=level_souls-? WHERE user_id=?", (gained_levels, gained_levels * LEVEL_SOULS, attacker.id))
+        conn.commit()
+    text = (
+        "⚔️ <b>گزارش نبرد قلمرو دیو</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
+        f"🎯 هدف: <b>{safe_name(t)}</b>\n"
+        f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
+        f"🪖 دمیج سربازها: <b>{soldier_damage}</b>\n"
+        f"💥 دمیج واردشده: <b>{damage}</b>\n"
+        f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{t['max_hp']}</b>\n"
+        f"👻 پاداش دمیج: <b>+{fmt_num(reward)} روح</b>\n"
+        f"💰 غارت از کیف پول هدف: <b>{fmt_num(loot)} روح</b>\n"
+        "━━━━━━━━━━━━━━━━━━"
+    )
+    if new_hp <= 0:
+        text += f"\n💀 هدف شکست خورد و تا ۵ دقیقه دیگر احیا می‌شود."
+    if gained_levels:
+        text += f"\n\n🎉 تبریک! {gained_levels} سطح ارتقا گرفتی. سطح فعلی: {a['level'] + gained_levels}"
+    bot.reply_to(message, text)
+
+
+@bot.message_handler(func=lambda m: m.text is not None, content_types=["text"])
+def text_router(message):
+    text = message.text.strip()
+    if text.startswith("/sethuntgroup"):
+        set_hunt_group(message); return
+    if text.startswith("/confirmreceipt"):
+        confirm_receipt_command(message); return
+    if message.chat.type == "private" and not channel_member(message.from_user.id):
+        send_join_gate(message.chat.id); return
+    if text.isdigit():
+        with closing(db()) as conn:
+            st=conn.execute("SELECT state,payload FROM user_states WHERE user_id=?",(message.from_user.id,)).fetchone()
+
+            if st and st["state"]=="skin_gift":
+                try:
+                    inventory_id = int(st["payload"])
+                    target_id = int(text)
+                except (TypeError, ValueError):
+                    bot.reply_to(message, "شناسه عددی معتبر وارد کن.")
+                    return
+
+                if target_id <= 0 or target_id == message.from_user.id:
+                    bot.reply_to(message, "شناسه گیرنده معتبر نیست.")
+                    return
+
+                conn.execute("BEGIN IMMEDIATE")
+                recipient = conn.execute(
+                    "SELECT user_id FROM players WHERE user_id=?", (target_id,)
+                ).fetchone()
+                if not recipient:
+                    conn.rollback()
+                    bot.reply_to(message, "این بازیکن هنوز ربات را فعال نکرده است؛ باید ابتدا /start بزند.")
+                    return
+
+                owned = conn.execute(
+                    "SELECT id FROM weapon_skin_inventory WHERE id=? AND user_id=? AND gifted_once=0",
+                    (inventory_id, message.from_user.id)
+                ).fetchone()
+                if not owned:
+                    conn.rollback()
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(message, "این اسکین دیگر قابل هدیه نیست.")
+                    return
+
+                conn.execute(
+                    "UPDATE weapon_skin_inventory SET user_id=?, gifted_once=1, gifted_to=? WHERE id=? AND user_id=?",
+                    (target_id, target_id, inventory_id, message.from_user.id)
+                )
+                conn.execute(
+                    "DELETE FROM player_weapon_skin WHERE user_id=? AND inventory_id=?",
+                    (message.from_user.id, inventory_id)
+                )
+                conn.execute(
+                    "DELETE FROM user_states WHERE user_id=?", (message.from_user.id,)
+                )
+                conn.commit()
+
+                bot.reply_to(message, f"🎁 اسکین با موفقیت به بازیکن {target_id} هدیه شد.")
+                try:
+                    bot.send_message(target_id, "🎁 یک اسکین جدید به مجموعه‌ات اضافه شد!")
+                except Exception:
+                    log.exception("Could not notify skin gift recipient")
+                return
+
+            if st and st["state"]=="gem_amount":
+                amount=int(text)
+                if amount<=0 or amount>1000000000:
+                    bot.reply_to(message,"مبلغ معتبر وارد کن."); return
+                conn.execute("INSERT INTO receipts(user_id,gems,amount,status,created_at) VALUES(?,0,?,'awaiting_photo',?)",(message.from_user.id,amount,time.time()))
+                conn.execute("DELETE FROM user_states WHERE user_id=?",(message.from_user.id,)); conn.commit()
+                bot.reply_to(message,f"مبلغ {amount:,} تومان ثبت شد. حالا پرداخت را انجام بده و عکس رسید را همین‌جا بفرست.")
+                return
+    if text=="دیو شیطان": show_collectible_shop(message.chat.id,message.from_user.id,"demon"); return
+    if text=="شاپ سایه": show_collectible_shop(message.chat.id,message.from_user.id,"shadow"); return
+    if text=="دیو کلکسیون":
+        with closing(db()) as conn: rows=conn.execute("SELECT kind,item_key FROM player_collectibles WHERE user_id=?",(message.from_user.id,)).fetchall()
+        names=[]
+        for r in rows:
+            item=(DEMON_ITEMS if r["kind"]=="demon" else SHADOW_ITEMS).get(r["item_key"])
+            if item: names.append(item[0])
+        bot.reply_to(message,"📚 کلکسیون تو:\n"+("\n".join(names) if names else "هنوز خالی است.")); return
+    if message.reply_to_message and message.reply_to_message.from_user and text:
+        with closing(db()) as conn:
+            hunt=conn.execute("SELECT * FROM demon_hunts WHERE chat_id=? AND message_id=? AND active=1 AND expires_at>? ORDER BY id DESC LIMIT 1",(message.chat.id,message.reply_to_message.message_id,time.time())).fetchone()
+            if hunt:
+                if text.strip().upper()!=hunt["answer"]:
+                    bot.reply_to(message,"❌ کد شکار درست نیست."); return
+                cur=conn.execute("UPDATE demon_hunts SET winner_id=?,active=0 WHERE id=? AND active=1",(message.from_user.id,hunt["id"]))
+                if cur.rowcount:
+                    conn.execute("INSERT OR IGNORE INTO player_collectibles(user_id,kind,item_key,acquired_at,source) VALUES(?,?,?,?,?)",(message.from_user.id,"demon",hunt["item_key"],time.time(),"hunt")); conn.commit()
+                    item=DEMON_ITEMS[hunt["item_key"]]
+                    bot.reply_to(message,f"🏆 تبریک! {item[0]} به کلکسیونت اضافه شد."); return
+                bot.reply_to(message,"این شکار قبلاً برنده داشته است."); return
+    if text in ("دیو دیو", "دیو شلیک"):
+        handle_attack(message)
+        return
+    if text in ("دیو شاپ", "دیو انبار", "دیو خزانه", "دیو زمین", "دیو قبیله", "دیو سرباز", "دیو سلامت"):
+        open_game_section(message, {"دیو شاپ":"shop", "دیو انبار":"inventory", "دیو خزانه":"vault", "دیو زمین":"farm", "دیو قبیله":"clan", "دیو سرباز":"soldiers", "دیو سلامت":"health"}[text])
+        return
+    if text.startswith("دیو قبیله ساخت "):
+        create_clan(message, text[len("دیو قبیله ساخت "):].strip())
+        return
+    if text == "دیو معاون":
+        promote_clan_officer(message); return
+    if text == "دیو جنگ قبیله":
+        challenge_clan(message); return
+    if text == "دیو دعوت" and message.reply_to_message and message.reply_to_message.from_user:
+        invite_to_clan(message)
+        return
+    if text == "دیو کشت":
+        farm_action(message, "plant"); return
+    if text == "دیو برداشت":
+        farm_action(message, "harvest"); return
+    if text == "دیو سرباز":
+        recruit_soldier(message); return
+    if text in ("دیو من", "👹 دیو من"):
+        send_profile(message.chat.id, message.from_user)
+        return
+    if text == "🎒 انبار":
+        get_player(message.from_user)
+        row = refresh_player(message.from_user.id)
+        bot.send_message(
+            message.chat.id,
+            "🎒 <b>انبار جنگجو</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
+            f"🛡 زره: <b>{escape(row['armor'])}</b>\n"
+        f"🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>\n"
+        f"🌾 زمین: <b>{row['land_plots']}</b> | 🌱 گندم: <b>{row['wheat']}</b>\n"
+        f"🍖 غذا: <b>{row['food']}</b> | 🪖 سرباز: <b>{row['soldiers']}</b>\n"
+            f"🩸 بسته هیل: <b>{row['heals']}</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "فعلاً تجهیزات قابل‌نمایش در انبارت همین موارد هستند.",
+            reply_markup=back_keyboard()
+        )
+    elif text == "🏆 رتبه‌بندی":
+        with closing(db()) as conn:
+            rows = conn.execute(
+                "SELECT first_name, username, user_id, level, xp, wins FROM players "
+                "ORDER BY level DESC, xp DESC, wins DESC LIMIT 10"
+            ).fetchall()
+        lines = ["🏆 <b>ده جنگجوی برتر</b>", "━━━━━━━━━━━━━━━━━━"]
+        for i, row in enumerate(rows, 1):
+            name = row["first_name"] or "بازیکن"
+            lines.append(f"{i}. <b>{name}</b> — سطح {row['level']} | پیروزی {row['wins']}")
+        if not rows:
+            lines.append("هنوز بازیکنی ثبت نشده است.")
+        bot.send_message(message.chat.id, "\n".join(lines), reply_markup=back_keyboard())
+    elif text == "📖 راهنما":
+        show_help(message.chat.id)
+    elif text == "🏦 خزانه":
+        get_player(message.from_user)
+        row = refresh_player(message.from_user.id)
+        bot.send_message(
+            message.chat.id,
+            "🏦 <b>خزانه دیو</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
+            f"🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "هر بار می‌توانی ۱۰۰ روح واریز یا برداشت کنی.",
+            reply_markup=vault_keyboard()
+        )
+    elif text in ("💎 خرید جم", "💎 فروش جم"):
+        if message.chat.type == "private":
+            begin_purchase(message)
+        else:
+            try:
+                bot.send_message(message.from_user.id, "💎 برای خرید جم، ادامه مراحل را در پیوی انجام بده.")
+                begin_purchase_for_user(message.from_user.id, message.from_user)
+            except ApiTelegramException:
+                bot.reply_to(message, "ابتدا ربات را در پیوی باز کن و /start بزن.")
+    elif text == "⚔️ فروشگاه اسلحه":
+        row = refresh_player(message.from_user.id)
+        bot.send_message(message.chat.id, f"⚔️ <b>فروشگاه اسلحه</b>\n👻 موجودی: <b>{fmt_num(row['souls'])}</b> روح", reply_markup=shop_keyboard())
+    elif text in ("🩸 استفاده از هیل", "هیل", "دیو هیل"):
+        use_heal(message)
+    elif text.startswith("/"):
+        return
+
+
+
+SECTION_INFO = {
+    "shop": ("shop.jpg", "⚔️ <b>بازار اسلحه و مهمات</b>\nبرای دیدن تصویر و مشخصات هر سلاح روی نامش بزن."),
+    "inventory": ("warehouse.jpg", "🎒 <b>انبار جنگجو</b>\nتجهیزات، مهمات، غذا و منابع تو."),
+    "vault": ("treasury.jpg", "🏦 <b>خزانه دیو</b>\nروح‌هایت را امن نگه دار."),
+    "farm": ("farm.jpg", "🌾 <b>زمین کشاورزی</b>\nگندم ۶ساعته، سبزیجات ۱۲ساعته و ذرت ۱۸ساعته."),
+    "clan": ("castle.jpg", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
+    "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
+    "soldiers": ("soldiers/demon_lord.jpg", "🪖 <b>پادگان سربازها</b>\nسربازهای عادی با روح و سرباز افسانه‌ای با جم خریداری می‌شود."),
+    "health": ("battle.jpg", "❤️ <b>ارتقای سلامتی</b>\nحداکثر جان را تا ۴۰۰ افزایش بده؛ مراحل اول با روح و مراحل بالاتر با جم."),
+}
+
+
+def section_keyboard(section, user_id=None):
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    if section == "shop":
+        for weapon, info in WEAPONS.items():
+            if info["price"]:
+                currency = "جم" if info.get("currency") == "gems" else "روح"
+                kb.add(types.InlineKeyboardButton(f"🔍 {info['emoji']} {weapon} | {fmt_num(info['price'])} {currency}", callback_data="weapon:view:" + weapon))
+        kb.add(types.InlineKeyboardButton("🎯 خرید ۲۰ فشنگ", callback_data="ammo:buy:20"))
+    elif section == "inventory":
+        kb.add(types.InlineKeyboardButton("⚔️ فروشگاه سلاح", callback_data="section:shop"), types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
+        kb.add(types.InlineKeyboardButton("🍖 تصویر آذوقه", callback_data="food:view"))
+    elif section == "vault":
+        return vault_keyboard()
+    elif section == "farm":
+        kb.add(types.InlineKeyboardButton("🖼 دیدن زمین‌ها", callback_data="land:view"))
+        kb.add(types.InlineKeyboardButton("🧱 خرید یک زمین اضافه", callback_data="farm:land"))
+        for key, crop in CROPS.items():
+            kb.add(types.InlineKeyboardButton(f"{crop['emoji']} {crop['name']} — {crop['hours']} ساعت | {crop['yield']} غذا", callback_data="crop:view:" + key))
+        kb.add(types.InlineKeyboardButton("🌾 برداشت محصولات آماده", callback_data="farm:harvest"))
+    elif section == "soldiers":
+        for key, soldier in SOLDIER_TYPES.items():
+            cur = "جم" if soldier["currency"] == "gems" else "روح"
+            kb.add(types.InlineKeyboardButton(f"🪖 {soldier['name']} — {fmt_num(soldier['price'])} {cur}", callback_data="soldier:view:" + key))
+    elif section == "health":
+        kb.add(types.InlineKeyboardButton("❤️ خرید ارتقای سلامتی", callback_data="health:upgrade"))
+    elif section == "clan":
+        kb.add(types.InlineKeyboardButton("🏰 روش ساخت قبیله", callback_data="clan:how"), types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+    return kb
+
+
+def send_section(chat_id, section, user_id=None):
+    if section not in SECTION_INFO:
+        return
+    filename, caption = SECTION_INFO[section]
+    if user_id:
+        row = refresh_player(user_id)
+        if section == "inventory":
+            caption += (f"\n\n⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>"
+                        f"\n🌾 زمین: <b>{row['land_plots']}</b> | 🍖 غذا: <b>{row['food']}</b>"
+                        f"\n🪖 سربازها: <b>{soldier_count(user_id)}</b>")
+        elif section == "vault":
+            caption += f"\n\n👻 کیف پول: <b>{fmt_num(row['souls'])}</b> روح\n🏦 خزانه: <b>{fmt_num(row['vault'])}</b> روح"
+        elif section == "farm":
+            with closing(db()) as conn:
+                crops = conn.execute("SELECT crop_type,ready_at FROM farm_crops WHERE user_id=? ORDER BY id", (user_id,)).fetchall()
+            caption += f"\n\n🧱 زمین‌های تو: <b>{row['land_plots']}</b> | زمین‌های کاشته‌شده: <b>{len(crops)}</b>\n🍖 غذای انبار: <b>{row['food']}</b>"
+            if crops:
+                caption += "\n" + "\n".join(f"• {CROPS[c['crop_type']]['name']}: {'آماده برداشت' if c['ready_at'] <= time.time() else 'در حال رشد'}" for c in crops)
+        elif section == "health":
+            caption += f"\n\n❤️ جان فعلی: <b>{row['hp']}/{row['max_hp']}</b>"
+            nxt = HEALTH_UPGRADES.get(int(row['max_hp']))
+            if nxt:
+                next_max, currency, price = nxt
+                caption += f"\nارتقای بعدی: <b>{next_max} جان</b> با <b>{fmt_num(price)} {'جم' if currency == 'gems' else 'روح'}</b>"
+            else:
+                caption += "\n👑 سلامتی تو به سقف ۴۰۰ رسیده است."
+        elif section == "soldiers":
+            caption += f"\n\n🪖 تعداد سربازها: <b>{soldier_count(user_id)}</b>\n🍖 غذا: <b>{row['food']}</b>"
+    kb = section_keyboard(section, user_id)
+    path = ASSET_DIR / filename
+    if path.exists():
+        with open(path, "rb") as photo:
+            sent=bot.send_photo(chat_id, photo, caption=caption, reply_markup=kb)
+    else:
+        sent=bot.send_message(chat_id, caption, reply_markup=kb)
+    if user_id:
+        with closing(db()) as conn:
+            conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user_id)); conn.commit()
+
+
+def soldier_count(user_id):
+    with closing(db()) as conn:
+        return conn.execute("SELECT COUNT(*) FROM soldier_units WHERE user_id=?", (user_id,)).fetchone()[0]
+
+
+def skin_month_key():
+    return time.strftime("%Y-%m", time.gmtime())
+
+
+def skin_menu(chat_id, uid):
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    for i, weapon in enumerate(SKIN_WEAPONS, 1):
+        kb.add(types.InlineKeyboardButton(
+            f"🔫 {weapon}", callback_data=f"skin:gun:{i}"
+        ))
+    kb.add(types.InlineKeyboardButton("🎒 اسکین‌های من", callback_data="skin:mine"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
+    bot.send_message(
+        chat_id,
+        "🎨 <b>فروشگاه اسکین تفنگ‌ها</b>\\nبرای دیدن هفت اسکین هر تفنگ انتخابش کن.",
+        reply_markup=kb
+    )
+
+
+def skin_gun_page(chat_id, uid, weapon_index):
+    weapon = SKIN_WEAPONS[weapon_index - 1]
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    for key, item in SKIN_CATALOG.items():
+        if item["weapon"] == weapon:
+            kb.add(types.InlineKeyboardButton(
+                f"🎨 {item['name']} · +{item['bonus']}% · {item['price']:,} جم",
+                callback_data=f"skin:view:{key}"
+            ))
+    kb.add(types.InlineKeyboardButton("🎒 اسکین‌های من", callback_data="skin:mine"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به تفنگ‌ها", callback_data="skin:menu"))
+    bot.send_message(
+        chat_id,
+        f"🔫 <b>{escape(weapon)}</b>\\nهفت اسکین اختصاصی این تفنگ:",
+        reply_markup=kb
+    )
+
+
+def skin_mine_page(chat_id, uid):
+    with closing(db()) as conn:
+        rows = conn.execute(
+            "SELECT id, skin_key, gifted_once FROM weapon_skin_inventory "
+            "WHERE user_id=? ORDER BY id",
+            (uid,)
+        ).fetchall()
+
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    lines = ["🎒 <b>اسکین‌های من</b>"]
+
+    for row in rows:
+        item = SKIN_CATALOG.get(row["skin_key"])
+        if not item:
+            continue
+        lines.append(f"#{row['id']} · {item['name']} ({item['weapon']})")
+        kb.add(types.InlineKeyboardButton(
+            f"⚔️ تجهیز {item['name']} · #{row['id']}",
+            callback_data=f"skin:equip:{row['id']}"
+        ))
+        if not int(row["gifted_once"]):
+            kb.add(types.InlineKeyboardButton(
+                f"🎁 هدیه {item['name']} · #{row['id']}",
+                callback_data=f"skin:gift:{row['id']}"
+            ))
+
+    if not rows:
+        lines.append("هنوز اسکینی نخریده‌ای.")
+
+    kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
+    bot.send_message(chat_id, "\\n".join(lines), reply_markup=kb)
+
+
+def send_asset_card(chat_id, relpath, caption, keyboard=None):
+    path = ASSET_DIR / relpath
+    if path.exists():
+        with open(path, "rb") as photo:
+            bot.send_photo(chat_id, photo, caption=caption, reply_markup=keyboard)
+    else:
+        bot.send_message(chat_id, caption, reply_markup=keyboard)
+
+
+def open_game_section(message, section):
+    get_player(message.from_user)
+    send_section(message.chat.id, section, message.from_user.id)
+
+
+def plant_crop(user_id, crop_key, chat_id, callback=None):
+    crop = CROPS.get(crop_key)
+    if not crop:
+        if callback: bot.answer_callback_query(callback.id, "محصول نامعتبر است.", show_alert=True)
+        return
+    with closing(db()) as conn:
+        row = conn.execute("SELECT souls,land_plots FROM players WHERE user_id=?", (user_id,)).fetchone()
+        planted = conn.execute("SELECT COUNT(*) FROM farm_crops WHERE user_id=?", (user_id,)).fetchone()[0]
+        if planted >= int(row['land_plots']):
+            if callback: bot.answer_callback_query(callback.id, "همه زمین‌ها کاشته شده‌اند؛ ابتدا محصول آماده را برداشت کن.", show_alert=True)
+            else: bot.send_message(chat_id, "همه زمین‌ها کاشته شده‌اند؛ ابتدا محصول آماده را برداشت کن.")
+            return
+        if int(row['souls']) < crop['seed_price']:
+            if callback: bot.answer_callback_query(callback.id, f"برای بذر {fmt_num(crop['seed_price'])} روح لازم داری.", show_alert=True)
+            else: bot.send_message(chat_id, "روح کافی برای خرید بذر نداری.")
+            return
+        now = time.time()
+        conn.execute("UPDATE players SET souls=souls-? WHERE user_id=?", (crop['seed_price'], user_id))
+        conn.execute("INSERT INTO farm_crops(user_id,crop_type,planted_at,ready_at) VALUES(?,?,?,?)", (user_id,crop_key,now,now+crop['hours']*3600))
+        conn.commit()
+    if callback: bot.answer_callback_query(callback.id, "بذر کاشته شد؛ بعد از زمان رشد برداشت کن.")
+    else: bot.send_message(chat_id, f"🌱 {crop['name']} کاشته شد و {crop['hours']} ساعت دیگر آماده می‌شود.")
+    send_section(chat_id, "farm", user_id)
+
+
+def harvest_crops(user_id, chat_id, callback=None):
+    now = time.time()
+    with closing(db()) as conn:
+        rows = conn.execute("SELECT * FROM farm_crops WHERE user_id=? AND ready_at<=?", (user_id,now)).fetchall()
+        if not rows:
+            if callback: bot.answer_callback_query(callback.id, "هنوز محصولی آماده برداشت نیست.", show_alert=True)
+            else: bot.send_message(chat_id, "هنوز محصولی آماده برداشت نیست.")
+            return
+        total = sum(CROPS[r['crop_type']]['yield'] for r in rows)
+        conn.executemany("DELETE FROM farm_crops WHERE id=?", [(r['id'],) for r in rows])
+        conn.execute("UPDATE players SET food=food+? WHERE user_id=?", (total,user_id))
+        conn.commit()
+    if callback: bot.answer_callback_query(callback.id, f"{total} غذا برداشت شد!")
+    else: bot.send_message(chat_id, f"🌾 برداشت انجام شد؛ {total} غذا به انبار اضافه شد.")
+    send_section(chat_id, "farm", user_id)
+
+
+def buy_soldier(user_id, soldier_key, chat_id, callback=None):
+    spec = SOLDIER_TYPES.get(soldier_key)
+    if not spec: return
+    field = "gems" if spec['currency'] == 'gems' else 'souls'
+    with closing(db()) as conn:
+        row = conn.execute(f"SELECT {field} FROM players WHERE user_id=?", (user_id,)).fetchone()
+        if int(row[field]) < spec['price']:
+            if callback: bot.answer_callback_query(callback.id, f"برای خرید {fmt_num(spec['price'])} {'جم' if field=='gems' else 'روح'} لازم داری.", show_alert=True)
+            else: bot.send_message(chat_id, "موجودی کافی نیست.")
+            return
+        now = time.time()
+        conn.execute(f"UPDATE players SET {field}={field}-? WHERE user_id=?", (spec['price'],user_id))
+        conn.execute("INSERT INTO soldier_units(user_id,soldier_type,recruited_at,last_fed,hungry_since) VALUES(?,?,?,?,0)", (user_id,soldier_key,now,now))
+        conn.execute("UPDATE players SET soldiers=(SELECT COUNT(*) FROM soldier_units WHERE user_id=?) WHERE user_id=?", (user_id,user_id))
+        conn.commit()
+    if callback: bot.answer_callback_query(callback.id, "سرباز استخدام شد!")
+    send_section(chat_id, "soldiers", user_id)
+
+
+def process_soldier_upkeep():
+    """Consume food every 12h; a soldier deserts after 48h without food, even if owner is offline."""
+    now = time.time()
+    with closing(db()) as conn:
+        users = conn.execute("SELECT DISTINCT user_id FROM soldier_units").fetchall()
+        for u in users:
+            uid = u['user_id']
+            conn.execute("BEGIN IMMEDIATE")
+            units = conn.execute("SELECT * FROM soldier_units WHERE user_id=? ORDER BY id", (uid,)).fetchall()
+            foodrow = conn.execute("SELECT food FROM players WHERE user_id=?", (uid,)).fetchone()
+            food = int(foodrow['food']) if foodrow else 0
+            for unit in units:
+                spec = SOLDIER_TYPES.get(unit['soldier_type'], SOLDIER_TYPES['infantry'])
+                elapsed_ticks = int((now - float(unit['last_fed'])) // 43200)
+                for _ in range(min(elapsed_ticks, 1000)):
+                    if food >= spec['food']:
+                        food -= spec['food']
+                        conn.execute("UPDATE soldier_units SET last_fed=last_fed+43200,hungry_since=0 WHERE id=?", (unit['id'],))
+                        unit = dict(unit); unit['last_fed'] = float(unit['last_fed']) + 43200; unit['hungry_since'] = 0
+                    else:
+                        hungry = float(unit['hungry_since'] or now)
+                        if not unit['hungry_since']:
+                            conn.execute("UPDATE soldier_units SET hungry_since=? WHERE id=?", (now,unit['id']))
+                            hungry = now
+                        if now - hungry >= 48*3600:
+                            conn.execute("DELETE FROM soldier_units WHERE id=?", (unit['id'],))
+                        break
+            conn.execute("UPDATE players SET food=?, soldiers=(SELECT COUNT(*) FROM soldier_units WHERE user_id=?) WHERE user_id=?", (food,uid,uid))
+            conn.commit()
+
+
+def upkeep_loop():
+    while True:
+        try:
+            process_soldier_upkeep()
+        except Exception:
+            log.exception("Soldier food upkeep failed")
+        time.sleep(300)
+
+def create_clan(message, name):
+    if not name or len(name) > 24:
+        bot.reply_to(message, "نام قبیله باید بین ۱ تا ۲۴ حرف باشد."); return
+    with closing(db()) as conn:
+        if conn.execute("SELECT 1 FROM clan_members WHERE user_id=?", (message.from_user.id,)).fetchone():
+            bot.reply_to(message, "تو هم‌اکنون عضو یک قبیله هستی."); return
+        try:
+            cur = conn.execute("INSERT INTO clans(name,owner_id,created_at) VALUES(?,?,?)", (name, message.from_user.id, time.time()))
+        except sqlite3.IntegrityError:
+            bot.reply_to(message, "این نام قبیله قبلاً گرفته شده است."); return
+        conn.execute("INSERT INTO clan_members(user_id,clan_id,role,joined_at) VALUES(?,?, 'leader', ?)", (message.from_user.id, cur.lastrowid, time.time()))
+        conn.commit()
+    bot.reply_to(message, f"🏰 قبیله <b>{escape(name)}</b> ساخته شد! برای دعوت، روی پیام بازیکن ریپلای کن و بنویس <code>دیو دعوت</code>.")
+
+def invite_to_clan(message):
+    inviter, invitee = message.from_user, message.reply_to_message.from_user
+    if invitee.is_bot or invitee.id == inviter.id:
+        bot.reply_to(message, "این بازیکن قابل دعوت نیست."); return
+    with closing(db()) as conn:
+        member = conn.execute("SELECT clan_id,role FROM clan_members WHERE user_id=?", (inviter.id,)).fetchone()
+        if not member or member["role"] not in ("leader", "officer"):
+            bot.reply_to(message, "فقط رئیس یا معاون قبیله می‌تواند دعوت کند."); return
+        if conn.execute("SELECT 1 FROM clan_members WHERE user_id=?", (invitee.id,)).fetchone():
+            bot.reply_to(message, "این بازیکن از قبل عضو یک قبیله است."); return
+        cur = conn.execute("INSERT INTO clan_invites(clan_id,inviter,invitee,created_at) VALUES(?,?,?,?)", (member["clan_id"], inviter.id, invitee.id, time.time()))
+        clan = conn.execute("SELECT name FROM clans WHERE id=?", (member["clan_id"],)).fetchone()
+        conn.commit()
+    kb = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("✅ پیوستن به قبیله", callback_data=f"clan:join:{cur.lastrowid}"))
+    try:
+        bot.send_message(invitee.id, f"🏰 به قبیله <b>{escape(clan['name'])}</b> دعوت شدی.", reply_markup=kb)
+        bot.reply_to(message, "دعوت به پیوی بازیکن ارسال شد.")
+    except ApiTelegramException:
+        bot.reply_to(message, "بازیکن باید ابتدا ربات را در پیوی باز کند و /start بزند.")
+
+def promote_clan_officer(message):
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        bot.reply_to(message, "برای انتخاب معاون، روی پیام عضو قبیله ریپلای کن و بنویس دیو معاون."); return
+    target = message.reply_to_message.from_user
+    with closing(db()) as conn:
+        owner = conn.execute("SELECT clan_id,role FROM clan_members WHERE user_id=?", (message.from_user.id,)).fetchone()
+        member = conn.execute("SELECT clan_id,role FROM clan_members WHERE user_id=?", (target.id,)).fetchone()
+        if not owner or owner['role'] != 'leader' or not member or member['clan_id'] != owner['clan_id']:
+            bot.reply_to(message, "فقط رئیس می‌تواند یکی از اعضای قبیله خودش را معاون کند."); return
+        conn.execute("UPDATE clan_members SET role='officer' WHERE user_id=?", (target.id,)); conn.commit()
+    bot.reply_to(message, f"⭐ {escape(target.first_name or 'بازیکن')} به‌عنوان معاون قبیله انتخاب شد.")
+
+
+def challenge_clan(message):
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        bot.reply_to(message, "برای اعلام جنگ، روی پیام یکی از اعضای قبیله رقیب ریپلای کن و بنویس دیو جنگ قبیله."); return
+    target = message.reply_to_message.from_user
+    if target.is_bot or target.id == message.from_user.id:
+        bot.reply_to(message, "این بازیکن هدف مناسبی برای جنگ قبیله‌ای نیست."); return
+    with closing(db()) as conn:
+        a = conn.execute("SELECT clan_id,role FROM clan_members WHERE user_id=?", (message.from_user.id,)).fetchone()
+        b = conn.execute("SELECT clan_id FROM clan_members WHERE user_id=?", (target.id,)).fetchone()
+        if not a or a['role'] not in ('leader','officer') or not b or a['clan_id'] == b['clan_id']:
+            bot.reply_to(message, "باید رئیس یا معاون قبیله باشی و بازیکن هدف عضو قبیله دیگری باشد."); return
+        defender = conn.execute("SELECT owner_id,name FROM clans WHERE id=?", (b['clan_id'],)).fetchone()
+        attacker = conn.execute("SELECT name FROM clans WHERE id=?", (a['clan_id'],)).fetchone()
+        cur = conn.execute("INSERT INTO clan_battles(attacker_clan,defender_clan,challenger_id,status,created_at) VALUES(?,?,?,'pending',?)", (a['clan_id'],b['clan_id'],message.from_user.id,time.time()))
+        battle_id = cur.lastrowid; conn.commit()
+    kb = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("⚔️ قبول جنگ",callback_data=f"clanwar:accept:{battle_id}"),types.InlineKeyboardButton("❌ رد",callback_data=f"clanwar:reject:{battle_id}"))
+    try:
+        bot.send_message(defender['owner_id'], f"🏰 قبیله <b>{escape(attacker['name'])}</b> قبیله شما (<b>{escape(defender['name'])}</b>) را به جنگ دعوت کرده است.", reply_markup=kb)
+        bot.reply_to(message, "دعوت جنگ برای رئیس قبیله رقیب ارسال شد.")
+    except ApiTelegramException:
+        bot.reply_to(message, "رئیس قبیله رقیب باید ابتدا ربات را در پیوی باز کند و /start بزند.")
+
+
+def resolve_clan_battle(call, battle_id, accept):
+    with closing(db()) as conn:
+        battle = conn.execute("SELECT * FROM clan_battles WHERE id=? AND status='pending'", (battle_id,)).fetchone()
+        if not battle:
+            bot.answer_callback_query(call.id,"این درخواست جنگ قبلاً بررسی شده است.",show_alert=True); return
+        defender = conn.execute("SELECT owner_id,name FROM clans WHERE id=?", (battle['defender_clan'],)).fetchone()
+        if not defender or defender['owner_id'] != call.from_user.id:
+            bot.answer_callback_query(call.id,"فقط رئیس قبیله مقصد می‌تواند پاسخ بدهد.",show_alert=True); return
+        if not accept:
+            conn.execute("UPDATE clan_battles SET status='rejected',resolved_at=? WHERE id=?",(time.time(),battle_id)); conn.commit()
+            bot.answer_callback_query(call.id,"دعوت جنگ رد شد.")
+            bot.edit_message_reply_markup(call.message.chat.id,call.message.message_id,reply_markup=None)
+            return
+        def score(clan_id):
+            members=conn.execute("SELECT user_id FROM clan_members WHERE clan_id=?",(clan_id,)).fetchall()
+            total=0
+            for member in members:
+                units=conn.execute("SELECT soldier_type FROM soldier_units WHERE user_id=?",(member['user_id'],)).fetchall()
+                total += 20
+                for unit in units:
+                    spec=SOLDIER_TYPES.get(unit['soldier_type'],SOLDIER_TYPES['infantry'])
+                    total += random.randint(*spec['damage'])
+            return total + random.randint(0,50)
+        a_score=score(battle['attacker_clan']); b_score=score(battle['defender_clan'])
+        winner=battle['attacker_clan'] if a_score>=b_score else battle['defender_clan']
+        conn.execute("UPDATE clan_battles SET status='completed',winner_clan=?,resolved_at=? WHERE id=?",(winner,time.time(),battle_id))
+        conn.execute("UPDATE clans SET wins=wins+1 WHERE id=?",(winner,)); conn.commit()
+        winner_name=conn.execute("SELECT name FROM clans WHERE id=?",(winner,)).fetchone()['name']
+        a_name=conn.execute("SELECT name FROM clans WHERE id=?",(battle['attacker_clan'],)).fetchone()['name']
+        b_name=defender['name']
+    bot.answer_callback_query(call.id,"جنگ قبیله‌ای انجام شد!")
+    bot.edit_message_reply_markup(call.message.chat.id,call.message.message_id,reply_markup=None)
+    report=(f"⚔️ <b>نتیجه جنگ قبیله‌ای</b>\n{escape(a_name)}: {a_score} امتیاز\n{escape(b_name)}: {b_score} امتیاز\n👑 برنده: <b>{escape(winner_name)}</b>")
+    bot.send_message(call.message.chat.id,report)
+    with closing(db()) as conn:
+        members=conn.execute("SELECT user_id FROM clan_members WHERE clan_id IN (?,?)",(battle['attacker_clan'],battle['defender_clan'])).fetchall()
+    for member in members:
+        try: bot.send_message(member['user_id'],report)
+        except ApiTelegramException: pass
+
+
+def farm_action(message, action):
+    if action == "plant":
+        bot.reply_to(message, "برای کاشت، بخش زمین را باز کن و نوع محصول را انتخاب کن: دیو زمین")
+    else:
+        harvest_crops(message.from_user.id, message.chat.id)
+
+
+def recruit_soldier(message):
+    open_game_section(message, "soldiers")
+
+
+
+def skin_callback(call, data, uid):
+    action = data[1] if len(data) > 1 else ""
+
+    if action == "menu":
+        bot.answer_callback_query(call.id)
+        skin_menu(call.message.chat.id, uid)
+        return
+
+    if action == "gun":
+        try:
+            index = int(data[2])
+            if not 1 <= index <= len(SKIN_WEAPONS):
+                raise ValueError
+        except (IndexError, ValueError):
+            bot.answer_callback_query(call.id, "تفنگ نامعتبر است.", show_alert=True)
+            return
+        bot.answer_callback_query(call.id)
+        skin_gun_page(call.message.chat.id, uid, index)
+        return
+
+    if action == "mine":
+        bot.answer_callback_query(call.id)
+        skin_mine_page(call.message.chat.id, uid)
+        return
+
+    if action == "view":
+        key = data[2] if len(data) > 2 else ""
+        item = SKIN_CATALOG.get(key)
+        if not item:
+            bot.answer_callback_query(call.id, "اسکین پیدا نشد.", show_alert=True)
+            return
+
+        with closing(db()) as conn:
+            stock = conn.execute(
+                "SELECT sold_count FROM weapon_skin_stock WHERE month_key=? AND skin_key=?",
+                (skin_month_key(), key)
+            ).fetchone()
+            sold = int(stock["sold_count"]) if stock else 0
+
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton(
+            f"🛒 خرید · {item['price']:,} جم",
+            callback_data=f"skin:buy:{key}"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🎒 اسکین‌های من", callback_data="skin:mine"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🔙 بازگشت", callback_data=f"skin:gun:{SKIN_WEAPONS.index(item['weapon']) + 1}"
+        ))
+
+        caption = (
+            f"🎨 <b>{item['name']}</b>\n"
+            f"🔫 تفنگ: {item['weapon']}\n"
+            f"💥 افزایش دمیج: +{item['bonus']}%\n"
+            f"💎 قیمت: {item['price']:,} جم\n"
+            f"📦 موجودی این ماه: {max(0, 10-sold)} از ۱۰ نسخه"
+        )
+        bot.answer_callback_query(call.id)
+        send_asset_card(call.message.chat.id, item["image"], caption, kb)
+        return
+
+    if action == "buy":
+        key = data[2] if len(data) > 2 else ""
+        item = SKIN_CATALOG.get(key)
+        if not item:
+            bot.answer_callback_query(call.id, "اسکین نامعتبر است.", show_alert=True)
+            return
+
+        try:
+            with closing(db()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                player = conn.execute(
+                    "SELECT gems FROM players WHERE user_id=?", (uid,)
+                ).fetchone()
+
+                if not player or int(player["gems"]) < item["price"]:
+                    conn.rollback()
+                    bot.answer_callback_query(call.id, "جم کافی نداری.", show_alert=True)
+                    return
+
+                month = skin_month_key()
+                conn.execute(
+                    "INSERT OR IGNORE INTO weapon_skin_stock(month_key,skin_key,sold_count) VALUES(?,?,0)",
+                    (month, key)
+                )
+                stock = conn.execute(
+                    "SELECT sold_count FROM weapon_skin_stock WHERE month_key=? AND skin_key=?",
+                    (month, key)
+                ).fetchone()
+
+                if int(stock["sold_count"]) >= 10:
+                    conn.rollback()
+                    bot.answer_callback_query(
+                        call.id, "موجودی این اسکین برای این ماه تمام شده است.",
+                        show_alert=True
+                    )
+                    return
+
+                conn.execute(
+                    "UPDATE players SET gems=gems-? WHERE user_id=?",
+                    (item["price"], uid)
+                )
+                conn.execute(
+                    "INSERT INTO weapon_skin_inventory(user_id,skin_key,acquired_at) VALUES(?,?,?)",
+                    (uid, key, time.time())
+                )
+                conn.execute(
+                    "UPDATE weapon_skin_stock SET sold_count=sold_count+1 WHERE month_key=? AND skin_key=?",
+                    (month, key)
+                )
+                conn.commit()
+
+        except Exception:
+            log.exception("skin purchase database transaction failed")
+            bot.answer_callback_query(
+                call.id, "خرید انجام نشد؛ دوباره تلاش کن.", show_alert=True
+            )
+            return
+
+        bot.answer_callback_query(call.id, "اسکین خریداری شد!")
+        skin_mine_page(call.message.chat.id, uid)
+        return
+
+    if action == "equip":
+        try:
+            inventory_id = int(data[2])
+        except (IndexError, ValueError):
+            bot.answer_callback_query(call.id, "شناسه نامعتبر است.", show_alert=True)
+            return
+
+        with closing(db()) as conn:
+            row = conn.execute(
+                "SELECT skin_key FROM weapon_skin_inventory WHERE id=? AND user_id=?",
+                (inventory_id, uid)
+            ).fetchone()
+            player = conn.execute(
+                "SELECT weapon FROM players WHERE user_id=?", (uid,)
+            ).fetchone()
+            item = SKIN_CATALOG.get(row["skin_key"]) if row else None
+
+            if not item or not player or player["weapon"] != item["weapon"]:
+                bot.answer_callback_query(
+                    call.id,
+                    "برای تجهیز، باید همان تفنگ را در دست داشته باشی.",
+                    show_alert=True
+                )
+                return
+
+            conn.execute(
+                "INSERT INTO player_weapon_skin(user_id,weapon_key,inventory_id) VALUES(?,?,?) "
+                "ON CONFLICT(user_id,weapon_key) DO UPDATE SET inventory_id=excluded.inventory_id",
+                (uid, item["weapon"], inventory_id)
+            )
+            conn.commit()
+
+        bot.answer_callback_query(call.id, "اسکین روی تفنگت فعال شد!")
+        skin_mine_page(call.message.chat.id, uid)
+        return
+
+    if action == "gift":
+        try:
+            inventory_id = int(data[2])
+        except (IndexError, ValueError):
+            bot.answer_callback_query(call.id, "شناسه نامعتبر است.", show_alert=True)
+            return
+
+        with closing(db()) as conn:
+            row = conn.execute(
+                "SELECT id FROM weapon_skin_inventory WHERE id=? AND user_id=? AND gifted_once=0",
+                (inventory_id, uid)
+            ).fetchone()
+
+            if not row:
+                bot.answer_callback_query(
+                    call.id, "این اسکین قابل انتقال نیست یا قبلاً هدیه شده.",
+                    show_alert=True
+                )
+                return
+
+            conn.execute(
+                "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload=excluded.payload,updated_at=excluded.updated_at",
+                (uid, "skin_gift", str(inventory_id), time.time())
+            )
+            conn.commit()
+
+        bot.answer_callback_query(call.id)
+        bot.send_message(
+            call.message.chat.id,
+            f"شناسه عددی بازیکنی را بفرست که می‌خواهی اسکین #{inventory_id} را به او هدیه بدهی. انتقال برگشت‌ناپذیر است."
+        )
+        return
+
+    bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:")))
+def expansion_callback(call):
+    data = call.data.split(":")
+    uid = call.from_user.id
+    get_player(call.from_user)
+    if data[0] == "skin":
+        skin_callback(call, data, uid)
+        return
+    if data[0] == "section":
+        bot.answer_callback_query(call.id)
+        send_section(call.message.chat.id, data[1], uid); return
+    if data[0] == "weapon" and data[1] == "buy":
+        buy_weapon(call, ":".join(data[2:])); return
+    if data[0] == "weapon" and data[1] == "view":
+        weapon = ":".join(data[2:])
+        info = WEAPONS.get(weapon)
+        if not info:
+            bot.answer_callback_query(call.id, "سلاح پیدا نشد.", show_alert=True); return
+        kb = types.InlineKeyboardMarkup()
+        if info['price']:
+            cur = "جم" if info.get('currency') == 'gems' else "روح"
+            kb.add(types.InlineKeyboardButton(f"🛒 خرید {fmt_num(info['price'])} {cur}", callback_data="weapon:buy:" + weapon))
+        kb.add(types.InlineKeyboardButton("🔙 بازگشت به فروشگاه", callback_data="section:shop"))
+        bot.answer_callback_query(call.id)
+        send_asset_card(call.message.chat.id, info['image'], f"{info['emoji']} <b>{escape(weapon)}</b>\n💥 دمیج: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\n🎯 مهمات: {'نامحدود' if not info['ammo'] else 'مصرفی'}\n{escape(info['description'])}", kb)
+        return
+    if data[0] == "ammo":
+        qty = max(1, min(100, int(data[2])))
+        with closing(db()) as conn:
+            row = conn.execute("SELECT souls,weapon FROM players WHERE user_id=?", (uid,)).fetchone()
+            stats = WEAPONS.get(row['weapon'], WEAPONS['خنجر زنگ‌زده'])
+            if not stats.get('ammo'):
+                bot.answer_callback_query(call.id, "سلاح آغازین مهمات نامحدود دارد.", show_alert=True); return
+            price = qty * int(stats.get('ammo_price',0))
+            if row['souls'] < price:
+                bot.answer_callback_query(call.id, f"برای این بسته {fmt_num(price)} روح لازم داری.", show_alert=True); return
+            conn.execute("UPDATE players SET souls=souls-?, ammo=ammo+? WHERE user_id=?", (price,qty,uid)); conn.commit()
+        bot.answer_callback_query(call.id, f"{qty} فشنگ خریداری شد.")
+        send_section(call.message.chat.id,"shop",uid); return
+    if data[0] == "crop" and data[1] == "plant":
+        plant_crop(uid,data[2],call.message.chat.id,call); return
+    if data[0] == "crop" and data[1] == "view":
+        crop_key = data[2] if len(data)>2 else ""
+        crop = CROPS.get(crop_key)
+        if not crop:
+            bot.answer_callback_query(call.id,"محصول نامعتبر است.",show_alert=True); return
+        kb=types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton(f"🌱 کاشت {crop['name']} ({fmt_num(crop['seed_price'])} روح)",callback_data="crop:plant:"+crop_key))
+        kb.add(types.InlineKeyboardButton("🔙 بازگشت به زمین",callback_data="section:farm"))
+        bot.answer_callback_query(call.id)
+        send_asset_card(call.message.chat.id,crop['image'],f"{crop['emoji']} <b>{crop['name']}</b>\n⏳ زمان رشد: {crop['hours']} ساعت\n🍖 محصول: {crop['yield']} غذا\n🌱 هزینه بذر: {crop['seed_price']} روح",kb); return
+    if data[0] == "farm":
+        if data[1] == "land":
+            with closing(db()) as conn:
+                row=conn.execute("SELECT souls,land_plots FROM players WHERE user_id=?",(uid,)).fetchone()
+                price=15000*int(row['land_plots'])
+                if row['souls']<price:
+                    bot.answer_callback_query(call.id,f"قیمت زمین جدید {fmt_num(price)} روح است.",show_alert=True); return
+                conn.execute("UPDATE players SET souls=souls-?,land_plots=land_plots+1,land_level=land_level+1 WHERE user_id=?",(price,uid)); conn.commit()
+            bot.answer_callback_query(call.id,"یک زمین جدید خریدی!")
+            send_section(call.message.chat.id,"farm",uid); return
+        if data[1] == "harvest": harvest_crops(uid,call.message.chat.id,call); return
+    if data[0] == "soldier":
+        key=data[2] if len(data)>2 else ""
+        spec=SOLDIER_TYPES.get(key)
+        if not spec:
+            bot.answer_callback_query(call.id,"نوع سرباز نامعتبر است.",show_alert=True); return
+        if data[1] == "buy": buy_soldier(uid,key,call.message.chat.id,call); return
+        cur="جم" if spec['currency']=="gems" else "روح"
+        kb=types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(f"🛒 استخدام — {fmt_num(spec['price'])} {cur}",callback_data="soldier:buy:"+key))
+        kb.add(types.InlineKeyboardButton("🔙 بازگشت به پادگان",callback_data="section:soldiers"))
+        bot.answer_callback_query(call.id)
+        send_asset_card(call.message.chat.id,spec['image'],f"🪖 <b>{spec['name']}</b>\n💥 دمیج در هر حمله: {spec['damage'][0]} تا {spec['damage'][1]}\n🍖 مصرف غذا در هر ۱۲ ساعت: {spec['food']} واحد\n💰 قیمت: {fmt_num(spec['price'])} {cur}",kb); return
+    if data[0] == "health":
+        if data[1] != "upgrade": return
+        with closing(db()) as conn:
+            row=conn.execute("SELECT hp,max_hp,souls,gems FROM players WHERE user_id=?",(uid,)).fetchone()
+            upgrade=HEALTH_UPGRADES.get(int(row['max_hp']))
+            if not upgrade:
+                bot.answer_callback_query(call.id,"سلامتی به حداکثر ۴۰۰ رسیده است.",show_alert=True); return
+            new_max,currency,price=upgrade
+            field="gems" if currency=="gems" else "souls"
+            if int(row[field])<price:
+                bot.answer_callback_query(call.id,f"برای ارتقا {fmt_num(price)} {'جم' if currency=='gems' else 'روح'} لازم داری.",show_alert=True); return
+            conn.execute(f"UPDATE players SET {field}={field}-?, max_hp=?, hp=MIN(max_hp+?, hp+?) WHERE user_id=?",(price,new_max,new_max-int(row['max_hp']),new_max-int(row['max_hp']),uid))
+            conn.commit()
+        bot.answer_callback_query(call.id,f"حداکثر جان به {new_max} افزایش یافت!")
+        send_section(call.message.chat.id,"health",uid); return
+    if data[0] == "land":
+        if data[1] == "buy":
+            # Reuse the existing land purchase transaction.
+            fake = type("CallbackProxy", (), {"id": call.id, "from_user": call.from_user, "message": call.message, "data": "farm:land"})()
+            bot.answer_callback_query(call.id)
+            with closing(db()) as conn:
+                row=conn.execute("SELECT souls,land_plots FROM players WHERE user_id=?",(uid,)).fetchone()
+                price=15000*int(row['land_plots'])
+                if row['souls']<price:
+                    bot.send_message(call.message.chat.id,f"برای زمین بعدی {fmt_num(price)} روح لازم داری."); return
+                conn.execute("UPDATE players SET souls=souls-?,land_plots=land_plots+1,land_level=land_level+1 WHERE user_id=?",(price,uid)); conn.commit()
+            send_section(call.message.chat.id,"farm",uid); return
+        kb=types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🧱 خرید زمین اضافه",callback_data="farm:land"))
+        kb.add(types.InlineKeyboardButton("🔙 بازگشت به زمین",callback_data="section:farm"))
+        bot.answer_callback_query(call.id)
+        send_asset_card(call.message.chat.id,"lands/royal_farm.jpg","🌱 <b>زمین کشاورزی قلمرو دیو</b>\nهر بازیکن یک قطعه زمین رایگان دارد؛ زمین‌های بیشتر با روح خریداری می‌شوند.",kb); return
+    if data[0] == "food":
+        send_asset_card(call.message.chat.id,"food/food_pack.jpg","🍖 <b>آذوقه سربازها</b>\nهر سرباز هر ۱۲ ساعت سهم غذای خود را مصرف می‌کند. اگر ۴۸ ساعت غذا نرسد، فرار می‌کند.",types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🔙 انبار",callback_data="section:inventory"))); bot.answer_callback_query(call.id); return
+    if data[0] == "clanwar":
+        resolve_clan_battle(call,int(data[2]),data[1]=="accept"); return
+    if data[0] == "clan":
+        if data[1] == "how":
+            bot.answer_callback_query(call.id,"برای ساخت: دیو قبیله ساخت نام قبیله",show_alert=True); return
+        if data[1] == "rank":
+            with closing(db()) as conn:
+                rows=conn.execute("SELECT name,wins,soldiers FROM clans ORDER BY wins DESC,soldiers DESC LIMIT 10").fetchall()
+            msg="🏆 <b>قبیله‌های برتر</b>\n"+"\n".join(f"{i}. {escape(r['name'])} — پیروزی {r['wins']} | سرباز {r['soldiers']}" for i,r in enumerate(rows,1))
+            bot.answer_callback_query(call.id); bot.send_message(call.message.chat.id,msg); return
+        if data[1] == "join":
+            invite_id=int(data[2])
+            with closing(db()) as conn:
+                inv=conn.execute("SELECT * FROM clan_invites WHERE id=? AND invitee=? AND status='pending'",(invite_id,uid)).fetchone()
+                if not inv or conn.execute("SELECT 1 FROM clan_members WHERE user_id=?",(uid,)).fetchone():
+                    bot.answer_callback_query(call.id,"دعوت معتبر نیست یا قبلاً عضو قبیله‌ای.",show_alert=True); return
+                conn.execute("INSERT INTO clan_members(user_id,clan_id,role,joined_at) VALUES(?,?,'member',?)",(uid,inv['clan_id'],time.time()))
+                conn.execute("UPDATE clan_invites SET status='accepted' WHERE id=?",(invite_id,)); conn.commit()
+            bot.answer_callback_query(call.id,"به قبیله پیوستی!"); bot.send_message(call.message.chat.id,"🏰 با موفقیت عضو قبیله شدی."); return
+
+
+def use_heal(message):
+    get_player(message.from_user)
+    row = refresh_player(message.from_user.id)
+    if row["hp"] <= 0 or row["death_time"]:
+        bot.reply_to(message, "💀 در دوران مرگ هستی؛ بعد از ۵ دقیقه احیا می‌شی.")
+        return
+    if row["hp"] >= int(row["max_hp"]):
+        bot.reply_to(message, "❤️ جانت کامله و نیازی به هیل نداری.")
+        return
+    if row["heals"] <= 0:
+        bot.reply_to(message, "🩸 بسته هیل نداری. پس از زمان بازیابی دوباره شارژ می‌شود.")
+        return
+    new_hp = min(int(row["max_hp"]), int(row["hp"]) + HEAL_AMOUNT)
+    with closing(db()) as conn:
+        conn.execute(
+            "UPDATE players SET hp=?, heals=heals-1, last_healed=? WHERE user_id=?",
+            (new_hp, time.time(), message.from_user.id)
+        )
+        conn.commit()
+    bot.reply_to(
+        message,
+        "🩸 <b>هیل با موفقیت استفاده شد!</b>\n"
+        f"❤️ جان: <b>{row['hp']} → {new_hp}</b>\n"
+        f"🩸 هیل باقی‌مانده: <b>{row['heals'] - 1}</b>"
+    )
+
+
+
+def receipt_amount_for_id(rid):
+    with closing(db()) as conn:
+        row=conn.execute("SELECT amount FROM receipts WHERE id=?",(rid,)).fetchone()
+    return int(row["amount"]) if row else 0
+
+
+def channel_member(uid):
+    try:
+        m=bot.get_chat_member(CHANNEL_USERNAME,uid)
+        return m.status in ("creator","administrator","member") or (m.status=="restricted" and bool(getattr(m,"is_member",False)))
+    except Exception as exc:
+        log.warning("Channel membership check failed for %s: %s",uid,exc)
+        return False
+
+
+def send_join_gate(chat_id):
+    kb=types.InlineKeyboardMarkup()
+    kb.row(types.InlineKeyboardButton("📢 عضویت در کانال",url="https://t.me/DivRealm"))
+    kb.add(types.InlineKeyboardButton("✅ بررسی عضویت",callback_data="gate:check"))
+    bot.send_message(chat_id,"برای ورود به قلمرو، ابتدا در کانال رسمی عضو شو و سپس دکمه بررسی عضویت را بزن.\n@DivRealm",reply_markup=kb)
+
+
+@bot.callback_query_handler(func=lambda c:c.data=="gate:check")
+def gate_check_callback(call):
+    if channel_member(call.from_user.id):
+        bot.answer_callback_query(call.id,"عضویت تأیید شد!")
+        send_profile(call.message.chat.id,call.from_user)
+    else:
+        bot.answer_callback_query(call.id,"هنوز عضویتت تأیید نشده؛ اول عضو کانال شو.",show_alert=True)
+
+
+@bot.callback_query_handler(func=lambda c:c.data.startswith("collectview:"))
+def collectible_view_callback(call):
+    if not channel_member(call.from_user.id):
+        bot.answer_callback_query(call.id,"ابتدا عضو کانال شو.",show_alert=True); return
+    try: _,kind,key=call.data.split(":")
+    except ValueError: bot.answer_callback_query(call.id,"درخواست نامعتبر است.",show_alert=True); return
+    catalog=DEMON_ITEMS if kind=="demon" else SHADOW_ITEMS
+    item=catalog.get(key)
+    if not item: bot.answer_callback_query(call.id,"آیتم پیدا نشد.",show_alert=True); return
+    name,rarity,currency,price,_=item
+    cur="جم" if currency=="gems" else "روح"
+    kb=types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(f"🛒 خرید {fmt_num(price)} {cur}",callback_data=f"collect:{kind}:{key}"))
+    art=ASSET_DIR/"collectibles"/(key+".jpg")
+    caption=f"<b>{name}</b>\nکمیابی: {rarity}\nقیمت: {fmt_num(price)} {cur}"
+    bot.answer_callback_query(call.id)
+    if art.exists():
+        with open(art,"rb") as photo: sent=bot.send_photo(call.message.chat.id,photo,caption=caption,reply_markup=kb)
+    else: sent=bot.send_message(call.message.chat.id,caption,reply_markup=kb)
+    with closing(db()) as conn:
+        conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(call.message.chat.id,sent.message_id,call.from_user.id)); conn.commit()
+
+
+@bot.callback_query_handler(func=lambda c:c.data.startswith("collect:") or c.data.startswith("collection:"))
+def collection_callback(call):
+    if not channel_member(call.from_user.id):
+        bot.answer_callback_query(call.id,"ابتدا عضو کانال شو.",show_alert=True); send_join_gate(call.from_user.id); return
+    bits=call.data.split(":")
+    if bits[0]=="collection":
+        with closing(db()) as conn:
+            rows=conn.execute("SELECT kind,item_key,source,acquired_at FROM player_collectibles WHERE user_id=? ORDER BY id DESC",(call.from_user.id,)).fetchall()
+        lines=["📚 <b>کلکسیون تو</b>","━━━━━━━━━━━━━━━━━━"]
+        for r in rows:
+            catalog=DEMON_ITEMS if r["kind"]=="demon" else SHADOW_ITEMS
+            item=catalog.get(r["item_key"])
+            if item: lines.append(("👹 " if r["kind"]=="demon" else "🌑 ")+item[0])
+        bot.answer_callback_query(call.id)
+        bot.send_message(call.message.chat.id,"\n".join(lines) if len(lines)>2 else "هنوز آیتمی در کلکسیونت نداری.")
+        return
+    _,kind,key=bits
+    catalog=DEMON_ITEMS if kind=="demon" else SHADOW_ITEMS
+    item=catalog.get(key)
+    if not item: bot.answer_callback_query(call.id,"آیتم پیدا نشد.",show_alert=True); return
+    name,rarity,currency,price,img=item
+    field="gems" if currency=="gems" else "souls"
+    with closing(db()) as conn:
+        exists=conn.execute("SELECT 1 FROM player_collectibles WHERE user_id=? AND kind=? AND item_key=?",(call.from_user.id,kind,key)).fetchone()
+        row=conn.execute(f"SELECT {field} FROM players WHERE user_id=?",(call.from_user.id,)).fetchone()
+        if exists: bot.answer_callback_query(call.id,"این آیتم را قبلاً داری.",show_alert=True); return
+        if not row or row[field]<price: bot.answer_callback_query(call.id,"موجودی کافی نیست.",show_alert=True); return
+        conn.execute(f"UPDATE players SET {field}={field}-? WHERE user_id=?",(price,call.from_user.id))
+        conn.execute("INSERT INTO player_collectibles(user_id,kind,item_key,acquired_at,source) VALUES(?,?,?,?,?)",(call.from_user.id,kind,key,time.time(),"shop"))
+        conn.commit()
+    bot.answer_callback_query(call.id,"به کلکسیونت اضافه شد!")
+    art_path=ASSET_DIR/"collectibles"/(key+".jpg")
+    caption=f"🎉 <b>{name}</b> به کلکسیونت اضافه شد.\nکمیابی: {rarity}"
+    if art_path.exists():
+        with open(art_path,"rb") as photo: bot.send_photo(call.message.chat.id,photo,caption=caption)
+    else: bot.send_message(call.message.chat.id,caption)
+
+
+def show_collectible_shop(chat_id,uid,kind):
+    catalog=DEMON_ITEMS if kind=="demon" else SHADOW_ITEMS
+    title="👹 فروشگاه دیو شیطان" if kind=="demon" else "🌑 شاپ سایه"
+    kb=types.InlineKeyboardMarkup(row_width=1)
+    for key,item in catalog.items():
+        name,rarity,cur,price,img=item
+        curname="جم" if cur=="gems" else "روح"
+        kb.add(types.InlineKeyboardButton(f"{name} | {fmt_num(price)} {curname}",callback_data=f"collectview:{kind}:{key}"))
+    kb.add(types.InlineKeyboardButton("📚 کلکسیون من",callback_data="collection:mine"))
+    preview=ASSET_DIR/"collectibles"/("inferno.jpg" if kind=="demon" else "shadow_blade.jpg")
+    caption=f"{title}\nبرای خرید هر شخصیت روی نامش بزن. آیتم‌های تکراری قابل خرید نیستند."
+    if preview.exists():
+        with open(preview,"rb") as photo: sent=bot.send_photo(chat_id,photo,caption=caption,reply_markup=kb)
+    else: sent=bot.send_message(chat_id,caption,reply_markup=kb)
+    with closing(db()) as conn:
+        conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,uid)); conn.commit()
+
+
+def set_hunt_group(message):
+    if message.from_user.id!=ADMIN_ID: return
+    with closing(db()) as conn:
+        conn.execute("INSERT INTO app_settings(key,value) VALUES('hunt_chat',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(message.chat.id),)); conn.commit()
+    bot.reply_to(message,"✅ این گروه برای شکار ۱۲ ساعته تنظیم شد. ربات باید اجازه ارسال پیام داشته باشد.")
+
+
+def spawn_hunt(chat_id):
+    key,item=random.choice(list(DEMON_ITEMS.items()))
+    answer="".join(random.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(5))
+    msg=bot.send_message(chat_id,f"⚡ <b>شکار آزاد دیو!</b>\n👹 جایزه: <b>{item[0]}</b>\nبرای گرفتنش، همین پیام را ریپلای کن و کد زیر را دقیق بفرست:\n\n<code>{answer}</code>\n\nاولین پاسخ درست برنده می‌شود! فرصت: ۱۲ ساعت.")
+    with closing(db()) as conn:
+        conn.execute("UPDATE demon_hunts SET active=0 WHERE chat_id=? AND active=1",(chat_id,))
+        conn.execute("INSERT INTO demon_hunts(chat_id,message_id,item_key,answer,created_at,expires_at,active) VALUES(?,?,?,?,?,?,1)",(chat_id,msg.message_id,key,answer,time.time(),time.time()+HUNT_INTERVAL)); conn.commit()
+
+
+def hunt_loop():
+    while True:
+        try:
+            with closing(db()) as conn:
+                row=conn.execute("SELECT value FROM app_settings WHERE key='hunt_chat'").fetchone()
+                chat=int(row["value"]) if row else 0
+                active=conn.execute("SELECT created_at FROM demon_hunts WHERE chat_id=? AND active=1 ORDER BY id DESC LIMIT 1",(chat,)).fetchone() if chat else None
+            if chat and (not active or time.time()-active["created_at"]>=HUNT_INTERVAL): spawn_hunt(chat)
+        except Exception: log.exception("Hunt scheduler error")
+        time.sleep(60)
+
+
+@bot.message_handler(commands=["sethuntgroup"])
+def set_hunt_group_command(message): set_hunt_group(message)
+
+
+@bot.message_handler(commands=["confirmreceipt"])
+def confirm_receipt_command(message):
+    if message.from_user.id!=ADMIN_ID or ADMIN_ID==0: return
+    parts=message.text.split()
+    if len(parts)!=3 or not parts[1].isdigit() or not parts[2].isdigit():
+        bot.reply_to(message,"فرمت: <code>/confirmreceipt شماره_رسید مبلغ_واقعی_تومان</code>"); return
+    rid,amount=int(parts[1]),int(parts[2])
+    if amount<=0: bot.reply_to(message,"مبلغ باید بیشتر از صفر باشد."); return
+    gems=(amount*GEM_PACKAGE)//GEM_PRICE_TOMAN
+    if gems<=0: bot.reply_to(message,"این مبلغ برای دریافت حتی یک جم کافی نیست."); return
+    with closing(db()) as conn:
+        rec=conn.execute("SELECT * FROM receipts WHERE id=? AND status='awaiting_admin_amount'",(rid,)).fetchone()
+        if not rec: bot.reply_to(message,"رسید پیدا نشد یا قبلاً بررسی شده است."); return
+        conn.execute("UPDATE players SET gems=gems+? WHERE user_id=?",(gems,rec["user_id"]))
+        conn.execute("UPDATE receipts SET gems=?,amount=?,status='approved',reviewed_at=? WHERE id=?",(gems,amount,time.time(),rid)); conn.commit()
+    bot.reply_to(message,f"✅ رسید #{rid} تأیید شد؛ {gems:,} جم واریز شد.")
+    try: bot.send_message(rec["user_id"],f"🎉 پرداختت تأیید شد! مبلغ تأییدشده: {amount:,} تومان | جم واریزی: {gems:,}")
+    except ApiTelegramException: pass
+
+
+def main():
+    init_db()
+    try:
+        bot.set_my_commands([
+            types.BotCommand("start", "شروع بازی"),
+            types.BotCommand("me", "شناسنامه من"),
+            types.BotCommand("help", "راهنمای بازی"),
+        ])
+    except ApiTelegramException:
+        log.warning("Could not set bot commands.")
+    log.info("Div Realm is starting...")
+    import threading
+    upkeep_thread = threading.Thread(target=upkeep_loop, daemon=True, name="soldier-upkeep")
+    upkeep_thread.start()
+    hunt_thread = threading.Thread(target=hunt_loop, daemon=True, name="demon-hunt-scheduler")
+    hunt_thread.start()
+    # Polling should be run by exactly one process/service for this token.
+    bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
+
+
+if __name__ == "__main__":
+    main()
