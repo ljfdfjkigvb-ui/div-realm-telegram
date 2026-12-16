@@ -819,6 +819,44 @@ def begin_purchase(message):
     begin_purchase_for_user(message.chat.id, message.from_user)
 
 
+def send_shop_hub(chat_id, user_id):
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    kb.add(
+        types.InlineKeyboardButton("🔫 اسلحه‌ها", callback_data="section:shop"),
+        types.InlineKeyboardButton("🪖 سربازها", callback_data="section:soldiers")
+    )
+    kb.add(
+        types.InlineKeyboardButton("🌾 زمین و محصولات", callback_data="section:farm"),
+        types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health")
+    )
+    kb.add(
+        types.InlineKeyboardButton("🎨 اسکین تفنگ‌ها", callback_data="skin:menu"),
+        types.InlineKeyboardButton("👹 فروشگاه دیو", callback_data="menu:demon")
+    )
+    kb.add(
+        types.InlineKeyboardButton("🌑 فروشگاه سایه", callback_data="menu:shadow"),
+        types.InlineKeyboardButton("📚 کلکسیون من", callback_data="collection:mine")
+    )
+    kb.add(
+        types.InlineKeyboardButton("🍖 آذوقه سربازها", callback_data="food:view"),
+        types.InlineKeyboardButton("🎯 خرید فشنگ", callback_data="ammo:buy:20")
+    )
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+
+    sent = bot.send_message(
+        chat_id,
+        "🛒 <b>فروشگاه جامع قلمرو دیو</b>\\n\\n"
+        "دسته موردنظرت رو انتخاب کن:",
+        reply_markup=kb
+    )
+    with closing(db()) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",
+            (chat_id, sent.message_id, user_id)
+        )
+        conn.commit()
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith("menu:"))
 def main_menu_callback(call):
     user = call.from_user
@@ -856,7 +894,7 @@ def main_menu_callback(call):
             except ApiTelegramException:
                 bot.send_message(chat_id, "برای خرید جم، ابتدا ربات را در پیوی باز کن و /start بزن.")
     elif action == "shop":
-        send_section(chat_id, "shop", user.id)
+        send_shop_hub(chat_id, user.id)
     elif action == "demon":
         show_collectible_shop(chat_id,user.id,"demon")
     elif action == "shadow":
