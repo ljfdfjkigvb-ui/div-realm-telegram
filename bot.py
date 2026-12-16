@@ -17,6 +17,7 @@ from contextlib import closing
 
 import telebot
 from telebot import types
+from telebot.handler_backends import ContinueHandling
 from telebot.apihelper import ApiTelegramException
 
 # Load private .env settings before reading configuration.
@@ -667,7 +668,7 @@ def global_callback_access_guard(call):
         if owner and int(owner["user_id"])!=call.from_user.id:
             bot.answer_callback_query(call.id,"این منو برای بازیکن دیگری است؛ منوی خودت را با /start باز کن.",show_alert=True)
             return True
-    return False
+    return ContinueHandling()
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("receipt:"))
