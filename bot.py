@@ -1291,8 +1291,8 @@ def text_router(message):
             except ApiTelegramException:
                 bot.reply_to(message, "ابتدا ربات را در پیوی باز کن و /start بزن.")
     elif text == "⚔️ فروشگاه اسلحه":
-        row = refresh_player(message.from_user.id)
-        bot.send_message(message.chat.id, f"⚔️ <b>فروشگاه اسلحه</b>\n👻 موجودی: <b>{fmt_num(row['souls'])}</b> روح", reply_markup=shop_keyboard())
+        get_player(message.from_user)
+        send_shop_hub(message.chat.id, message.from_user.id)
     elif text in ("🩸 استفاده از هیل", "هیل", "دیو هیل"):
         use_heal(message)
     elif text.startswith("/"):
