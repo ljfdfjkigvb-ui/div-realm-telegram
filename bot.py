@@ -454,14 +454,17 @@ def vault_keyboard():
 
 
 def shop_keyboard():
-    kb = types.InlineKeyboardMarkup(row_width=1)
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    buttons = []
     for weapon, info in WEAPONS.items():
         if info["price"]:
             currency = "جم" if info.get("currency") == "gems" else "روح"
             label = f"{info['emoji']} {weapon} — {fmt_num(info['price'])} {currency} | {info['damage'][0]}-{info['damage'][1]}"
-            kb.add(types.InlineKeyboardButton("🔍 " + label, callback_data="weapon:view:" + weapon))
-    kb.add(types.InlineKeyboardButton("🎯 خرید ۲۰ فشنگ", callback_data="ammo:buy:20"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+            buttons.append(types.InlineKeyboardButton("🔍 " + label, callback_data="weapon:view:" + weapon))
+    buttons.append(types.InlineKeyboardButton("🎯 خرید ۲۰ فشنگ", callback_data="ammo:buy:20"))
+    buttons.append(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+    for i in range(0, len(buttons), 2):
+        kb.row(*buttons[i:i+2])
     return kb
 
 
@@ -1332,7 +1335,9 @@ def send_section(chat_id, section, user_id=None):
             caption += f"\n\n🪖 تعداد سربازها: <b>{soldier_count(user_id)}</b>\n🍖 غذا: <b>{row['food']}</b>"
     kb = section_keyboard(section, user_id)
     path = ASSET_DIR / filename
-    if path.exists():
+    if section == "shop":
+        sent=bot.send_message(chat_id, caption, reply_markup=kb)
+    elif path.exists():
         with open(path, "rb") as photo:
             sent=bot.send_photo(chat_id, photo, caption=caption, reply_markup=kb)
     else:
