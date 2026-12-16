@@ -367,7 +367,7 @@ def get_player(user, conn=None):
         if row is None:
             conn.execute("""
                 INSERT INTO players (user_id, username, first_name, souls, hp, max_hp, land_plots, active_at)
-                VALUES (?, ?, ?, 20000, 100, 100, 1, ?)
+                VALUES (?, ?, ?, 100000, 100, 100, 1, ?)
             """, (user.id, user.username or "", user.first_name or "بازیکن", time.time()))
             conn.commit()
             row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
@@ -447,7 +447,7 @@ def vault_keyboard():
         types.InlineKeyboardButton("📥 واریز همه روح", callback_data="vault:deposit_all"),
         types.InlineKeyboardButton("📤 برداشت همه روح", callback_data="vault:withdraw_all"),
     )
-    kb.add(types.InlineKeyboardButton("🔄 تبدیل ۱۰۰۰ جم به ۵۰٬۰۰۰ روح", callback_data="convert:gems"))
+    kb.add(types.InlineKeyboardButton("🔄 تبدیل جم به روح (مقدار دلخواه)", callback_data="convert:gems"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
     return kb
 
@@ -550,7 +550,7 @@ def show_help(chat_id):
         "📖 <b>راهنمای قلمرو دیو</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
         "👹 برای دیدن پروفایل: <code>دیو من</code>\n"
-        "🎁 هر حساب فقط در اولین ثبت‌نام ۲۰٬۰۰۰ روح هدیه می‌گیرد.\n"
+        "🎁 هر حساب فقط در اولین ثبت‌نام ۱۰۰٬۰۰۰ روح هدیه می‌گیرد.\n"
         "⚔️ برای حمله در گروه، روی پیام بازیکن ریپلای کن و بنویس:\n"
         " <code>دیو دیو</code> یا <code>دیو شلیک</code>\n"
         f"⏳ فاصله شلیک موفق: {ATTACK_COOLDOWN} ثانیه\n"
@@ -703,6 +703,26 @@ def economy_callback(call):
     user = call.from_user
     get_player(user)
     action = call.data.split(":", 1)[1]
+    if action == "gems":
+        with closing(db()) as conn:
+            row = conn.execute("SELECT gems FROM players WHERE user_id=?", (user.id,)).fetchone()
+            if not row or int(row["gems"]) <= 0:
+                bot.answer_callback_query(call.id, "جم کافی برای تبدیل نداری.", show_alert=True)
+                return
+            conn.execute(
+                "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+                (user.id, "convert_gems", "", time.time())
+            )
+            conn.commit()
+            balance = int(row["gems"])
+        bot.answer_callback_query(call.id, "مقدار جم را وارد کن.")
+        bot.send_message(
+            call.message.chat.id,
+            f"💎 چند جم می‌خواهی تبدیل کنی؟\nموجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
+            "هر ۱ جم = ۱۰۰ روح\nفقط عدد را بفرست."
+        )
+        return
     with closing(db()) as conn:
         row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
         if action in ("deposit", "deposit_all"):
@@ -952,6 +972,44 @@ def text_router(message):
         with closing(db()) as conn:
             st=conn.execute("SELECT state,payload FROM user_states WHERE user_id=?",(message.from_user.id,)).fetchone()
 
+            if st and st["state"] == "convert_gems":
+                amount = int(text)
+                if amount <= 0:
+                    bot.reply_to(message, "تعداد جم باید بیشتر از صفر باشد.")
+                    return
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT gems FROM players WHERE user_id=?",
+                    (message.from_user.id,)
+                ).fetchone()
+                if not row or amount > int(row["gems"]):
+                    conn.rollback()
+                    bot.reply_to(message, "موجودی جم کافی نیست؛ مقدار کمتری وارد کن.")
+                    return
+                souls = amount * (GEM_TO_SOULS // 1000)
+                conn.execute(
+                    "UPDATE players SET gems=gems-?, souls=souls+? WHERE user_id=?",
+                    (amount, souls, message.from_user.id)
+                )
+                conn.execute(
+                    "DELETE FROM user_states WHERE user_id=?",
+                    (message.from_user.id,)
+                )
+                conn.commit()
+                updated = conn.execute(
+                    "SELECT gems, souls FROM players WHERE user_id=?",
+                    (message.from_user.id,)
+                ).fetchone()
+                bot.reply_to(
+                    message,
+                    f"✅ تبدیل با موفقیت انجام شد!\n"
+                    f"💎 جم مصرف‌شده: <b>{fmt_num(amount)}</b>\n"
+                    f"👻 روح دریافت‌شده: <b>{fmt_num(souls)}</b>\n"
+                    f"💎 جم باقی‌مانده: <b>{fmt_num(updated['gems'])}</b>\n"
+                    f"👻 موجودی روح: <b>{fmt_num(updated['souls'])}</b>"
+                )
+                return
+
             if st and st["state"]=="skin_gift":
                 try:
                     inventory_id = int(st["payload"])
@@ -1021,6 +1079,84 @@ def text_router(message):
             item=(DEMON_ITEMS if r["kind"]=="demon" else SHADOW_ITEMS).get(r["item_key"])
             if item: names.append(item[0])
         bot.reply_to(message,"📚 کلکسیون تو:\n"+("\n".join(names) if names else "هنوز خالی است.")); return
+    if text.startswith("دیو روح دادن"):
+        if message.chat.type not in ("group", "supergroup"):
+            bot.reply_to(message, "این دستور فقط داخل گروه قابل استفاده است.")
+            return
+        parts = text.split()
+        if len(parts) != 4 or parts[:3] != ["دیو", "روح", "دادن"] or not parts[3].isdigit():
+            bot.reply_to(message, "فرمت درست: روی پیام بازیکن ریپلای کن و بنویس: دیو روح دادن 100")
+            return
+        if not message.reply_to_message or not message.reply_to_message.from_user:
+            bot.reply_to(message, "برای انتقال روح باید روی پیام بازیکن ریپلای کنی.")
+            return
+
+        amount = int(parts[3])
+        if amount > 9000000000000000000:
+            bot.reply_to(message, "مقدار انتقال بیش از حد مجاز است.")
+            return
+        sender_id = message.from_user.id
+        recipient_id = message.reply_to_message.from_user.id
+
+        if amount <= 0:
+            bot.reply_to(message, "مقدار روح باید بیشتر از صفر باشد.")
+            return
+        if sender_id == recipient_id:
+            bot.reply_to(message, "نمی‌توانی به خودت روح انتقال بدهی.")
+            return
+
+        with closing(db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            sender = conn.execute(
+                "SELECT souls FROM players WHERE user_id=?", (sender_id,)
+            ).fetchone()
+            recipient = conn.execute(
+                "SELECT user_id FROM players WHERE user_id=?", (recipient_id,)
+            ).fetchone()
+
+            if not sender:
+                conn.rollback()
+                bot.reply_to(message, "ابتدا باید با دستور /start در ربات ثبت‌نام کنی.")
+                return
+            if not recipient:
+                conn.rollback()
+                bot.reply_to(message, "این بازیکن هنوز در ربات ثبت‌نام نکرده است.")
+                return
+            if int(sender["souls"]) < amount:
+                conn.rollback()
+                bot.reply_to(message, "موجودی روح تو برای این انتقال کافی نیست.")
+                return
+
+            cur = conn.execute(
+                "UPDATE players SET souls=souls-? WHERE user_id=? AND souls>=?",
+                (amount, sender_id, amount)
+            )
+            if cur.rowcount != 1:
+                conn.rollback()
+                bot.reply_to(message, "انتقال انجام نشد؛ موجودی را دوباره بررسی کن.")
+                return
+
+            conn.execute(
+                "UPDATE players SET souls=souls+? WHERE user_id=?",
+                (amount, recipient_id)
+            )
+            conn.commit()
+
+        bot.reply_to(
+            message,
+            f"✅ انتقال موفق بود!\n"
+            f"👻 مقدار انتقال: <b>{fmt_num(amount)}</b> روح\n"
+            f"🎁 گیرنده: <b>{escape(message.reply_to_message.from_user.first_name or 'بازیکن')}</b>"
+        )
+        try:
+            bot.send_message(
+                recipient_id,
+                f"🎁 یک بازیکن برایت <b>{fmt_num(amount)}</b> روح فرستاد!"
+            )
+        except Exception:
+            log.exception("Could not notify soul transfer recipient")
+        return
+
     if message.reply_to_message and message.reply_to_message.from_user and text:
         with closing(db()) as conn:
             hunt=conn.execute("SELECT * FROM demon_hunts WHERE chat_id=? AND message_id=? AND active=1 AND expires_at>? ORDER BY id DESC LIMIT 1",(message.chat.id,message.reply_to_message.message_id,time.time())).fetchone()
