@@ -1472,7 +1472,10 @@ def send_asset_card(chat_id, relpath, caption, keyboard=None):
 
 def open_game_section(message, section):
     get_player(message.from_user)
-    send_section(message.chat.id, section, message.from_user.id)
+    if section == "shop":
+        send_shop_hub(message.chat.id, message.from_user.id)
+    else:
+        send_section(message.chat.id, section, message.from_user.id)
 
 
 def plant_crop(user_id, crop_key, chat_id, callback=None):
