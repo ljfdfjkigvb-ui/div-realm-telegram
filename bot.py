@@ -11,6 +11,7 @@ import time
 import random
 import sqlite3
 import logging
+import json
 from pathlib import Path
 from html import escape
 from contextlib import closing
@@ -347,6 +348,15 @@ def init_db():
                 PRIMARY KEY(user_id, weapon_key)
             );
         """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS ui_navigation (
+                chat_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                history TEXT NOT NULL DEFAULT '[]',
+                current_page TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (chat_id, user_id)
+            )
+        """)
         # Convert legacy aggregate soldier counts to individual units once, without deleting old data.
         for legacy in conn.execute("SELECT user_id, soldiers FROM players WHERE soldiers>0").fetchall():
             existing = conn.execute("SELECT COUNT(*) FROM soldier_units WHERE user_id=?", (legacy["user_id"],)).fetchone()[0]
@@ -358,6 +368,93 @@ def init_db():
                     [(legacy["user_id"], now, now) for _ in range(count)]
                 )
         conn.commit()
+
+
+def nav_save(chat_id, user_id, current_page, push=True):
+    with closing(db()) as conn:
+        row = conn.execute(
+            "SELECT history, current_page FROM ui_navigation WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id)
+        ).fetchone()
+
+        history = json.loads(row["history"]) if row else []
+        previous = row["current_page"] if row else ""
+
+        if push and previous and previous != current_page:
+            history.append(previous)
+            history = history[-30:]
+
+        conn.execute(
+            "INSERT INTO ui_navigation(chat_id,user_id,history,current_page) "
+            "VALUES(?,?,?,?) ON CONFLICT(chat_id,user_id) DO UPDATE SET "
+            "history=excluded.history,current_page=excluded.current_page",
+            (chat_id, user_id, json.dumps(history), current_page)
+        )
+        conn.commit()
+
+
+def nav_previous(chat_id, user_id):
+    with closing(db()) as conn:
+        row = conn.execute(
+            "SELECT history FROM ui_navigation WHERE chat_id=? AND user_id=?",
+            (chat_id, user_id)
+        ).fetchone()
+
+        if not row:
+            return ""
+
+        history = json.loads(row["history"])
+        if not history:
+            return ""
+
+        previous = history.pop()
+        conn.execute(
+            "UPDATE ui_navigation SET history=?, current_page=? "
+            "WHERE chat_id=? AND user_id=?",
+            (json.dumps(history), previous, chat_id, user_id)
+        )
+        conn.commit()
+        return previous
+
+
+def nav_render(chat_id, user, page):
+    if not page:
+        send_profile(chat_id, user)
+        return
+
+    if page == "profile":
+        send_profile(chat_id, user)
+    elif page == "hub":
+        send_shop_hub(chat_id, user.id)
+    elif page.startswith("section:"):
+        send_section(chat_id, page.split(":", 1)[1], user.id)
+    elif page == "skin:menu":
+        skin_menu(chat_id, user.id)
+    elif page.startswith("skin:gun:"):
+        skin_gun_page(chat_id, user.id, int(page.split(":")[2]))
+    elif page == "skin:mine":
+        skin_mine_page(chat_id, user.id)
+    elif page.startswith("skin:detail:"):
+        show_skin_detail(chat_id, user.id, page.split(":", 2)[2])
+    elif page.startswith("weapon:detail:"):
+        show_weapon_detail(chat_id, user.id, page.split(":", 2)[2])
+    elif page.startswith("crop:detail:"):
+        show_crop_detail(chat_id, user.id, page.split(":", 2)[2])
+    elif page.startswith("soldier:detail:"):
+        show_soldier_detail(chat_id, user.id, page.split(":", 2)[2])
+    elif page == "land:detail":
+        show_land_detail(chat_id, user.id)
+    elif page == "food:detail":
+        show_food_detail(chat_id, user.id)
+    elif page.startswith("collectshop:"):
+        show_collectible_shop(chat_id, user.id, page.split(":", 1)[1])
+    elif page.startswith("collectdetail:"):
+        _, kind, key = page.split(":", 2)
+        show_collectible_detail(chat_id, user.id, kind, key)
+    elif page == "collection:mine":
+        show_collection_page(chat_id, user.id)
+    else:
+        send_profile(chat_id, user)
 
 
 def get_player(user, conn=None):
@@ -759,15 +856,29 @@ def economy_callback(call):
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("nav:"))
 def navigation_callback(call):
+    chat_id = call.message.chat.id
+    user = call.from_user
+
+    if call.data == "nav:back":
+        bot.answer_callback_query(call.id)
+        previous = nav_previous(chat_id, user.id)
+        nav_render(chat_id, user, previous)
+        return
+
     if call.data == "nav:main":
-        get_player(call.from_user)
-        row = refresh_player(call.from_user.id)
+        get_player(user)
+        nav_save(chat_id, user.id, "profile", push=False)
+        row = refresh_player(user.id)
         bot.answer_callback_query(call.id)
         try:
-            bot.edit_message_text(profile_text(row), call.message.chat.id, call.message.message_id, reply_markup=main_keyboard(call.message.chat.type))
+            bot.edit_message_text(
+                profile_text(row),
+                chat_id,
+                call.message.message_id,
+                reply_markup=main_keyboard(call.message.chat.type)
+            )
         except ApiTelegramException:
-            bot.send_message(call.message.chat.id, profile_text(row), reply_markup=main_keyboard(call.message.chat.type))
-
+            send_profile(chat_id, user)
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("shop:"))
 def shop_callback(call):
@@ -795,6 +906,7 @@ def buy_weapon(call, weapon):
         conn.commit()
         balance = int(row[field]) - int(info["price"])
     bot.answer_callback_query(call.id, "سلاح خریداری و تجهیز شد!")
+    nav_save(call.message.chat.id, user.id, "section:shop", push=False)
     bot.send_message(call.message.chat.id, f"✅ <b>{escape(weapon)}</b> تجهیز شد.\nموجودی باقی‌مانده: <b>{fmt_num(balance)} {'جم' if currency == 'gems' else 'روح'}</b>", reply_markup=shop_keyboard())
 
 
@@ -841,7 +953,7 @@ def send_shop_hub(chat_id, user_id):
         types.InlineKeyboardButton("🍖 آذوقه سربازها", callback_data="food:view"),
         types.InlineKeyboardButton("🎯 خرید فشنگ", callback_data="ammo:buy:20")
     )
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
 
     sent = bot.send_message(
         chat_id,
@@ -866,6 +978,7 @@ def main_menu_callback(call):
     bot.answer_callback_query(call.id)
 
     if action == "inventory":
+        nav_save(chat_id, user.id, "section:inventory")
         send_section(chat_id, "inventory", user.id)
     elif action == "leaderboard":
         with closing(db()) as conn:
@@ -883,6 +996,7 @@ def main_menu_callback(call):
     elif action == "help":
         show_help(chat_id)
     elif action == "vault":
+        nav_save(chat_id, user.id, "section:vault")
         send_section(chat_id, "vault", user.id)
     elif action == "gems":
         if call.message.chat.type == "private":
@@ -894,10 +1008,13 @@ def main_menu_callback(call):
             except ApiTelegramException:
                 bot.send_message(chat_id, "برای خرید جم، ابتدا ربات را در پیوی باز کن و /start بزن.")
     elif action == "shop":
+        nav_save(chat_id, user.id, "hub")
         send_shop_hub(chat_id, user.id)
     elif action == "demon":
+        nav_save(chat_id, user.id, "collectshop:demon")
         show_collectible_shop(chat_id,user.id,"demon")
     elif action == "shadow":
+        nav_save(chat_id, user.id, "collectshop:shadow")
         show_collectible_shop(chat_id,user.id,"shadow")
 
 
@@ -1339,7 +1456,7 @@ def section_keyboard(section, user_id=None):
         kb.add(types.InlineKeyboardButton("❤️ خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
         kb.add(types.InlineKeyboardButton("🏰 روش ساخت قبیله", callback_data="clan:how"), types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پروفایل", callback_data="nav:main"))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
     return kb
 
 
@@ -1394,6 +1511,21 @@ def skin_month_key():
     return time.strftime("%Y-%m", time.gmtime())
 
 
+def register_ui_owner(chat_id, message_id, user_id):
+    with closing(db()) as conn:
+        conn.execute(
+            "INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",
+            (chat_id, message_id, user_id)
+        )
+        conn.commit()
+
+
+def send_owned_message(chat_id, user_id, *args, **kwargs):
+    sent = bot.send_message(chat_id, *args, **kwargs)
+    register_ui_owner(chat_id, sent.message_id, user_id)
+    return sent
+
+
 def skin_menu(chat_id, uid):
     kb = types.InlineKeyboardMarkup(row_width=1)
     for i, weapon in enumerate(SKIN_WEAPONS, 1):
@@ -1401,9 +1533,9 @@ def skin_menu(chat_id, uid):
             f"🔫 {weapon}", callback_data=f"skin:gun:{i}"
         ))
     kb.add(types.InlineKeyboardButton("🎒 اسکین‌های من", callback_data="skin:mine"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
-    bot.send_message(
-        chat_id,
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
+    send_owned_message(
+        chat_id, uid,
         "🎨 <b>فروشگاه اسکین تفنگ‌ها</b>\\nبرای دیدن هفت اسکین هر تفنگ انتخابش کن.",
         reply_markup=kb
     )
@@ -1419,9 +1551,9 @@ def skin_gun_page(chat_id, uid, weapon_index):
                 callback_data=f"skin:view:{key}"
             ))
     kb.add(types.InlineKeyboardButton("🎒 اسکین‌های من", callback_data="skin:mine"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به تفنگ‌ها", callback_data="skin:menu"))
-    bot.send_message(
-        chat_id,
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
+    send_owned_message(
+        chat_id, uid,
         f"🔫 <b>{escape(weapon)}</b>\\nهفت اسکین اختصاصی این تفنگ:",
         reply_markup=kb
     )
@@ -1457,17 +1589,21 @@ def skin_mine_page(chat_id, uid):
         lines.append("هنوز اسکینی نخریده‌ای.")
 
     kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
-    bot.send_message(chat_id, "\\n".join(lines), reply_markup=kb)
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
+    send_owned_message(chat_id, uid, "\\n".join(lines), reply_markup=kb)
 
 
-def send_asset_card(chat_id, relpath, caption, keyboard=None):
+def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
     path = ASSET_DIR / relpath
     if path.exists():
         with open(path, "rb") as photo:
-            bot.send_photo(chat_id, photo, caption=caption, reply_markup=keyboard)
+            sent = bot.send_photo(chat_id, photo, caption=caption, reply_markup=keyboard)
+            if user_id is not None:
+                register_ui_owner(chat_id, sent.message_id, user_id)
     else:
-        bot.send_message(chat_id, caption, reply_markup=keyboard)
+        sent = bot.send_message(chat_id, caption, reply_markup=keyboard)
+        if user_id is not None:
+            register_ui_owner(chat_id, sent.message_id, user_id)
 
 
 def open_game_section(message, section):
@@ -1476,6 +1612,30 @@ def open_game_section(message, section):
         send_shop_hub(message.chat.id, message.from_user.id)
     else:
         send_section(message.chat.id, section, message.from_user.id)
+
+
+def show_crop_detail(chat_id, uid, crop_key):
+    crop = CROPS.get(crop_key)
+    if not crop:
+        send_section(chat_id, "farm", uid)
+        return
+
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        f"🌱 کاشت {crop['name']} ({fmt_num(crop['seed_price'])} روح)",
+        callback_data="crop:plant:" + crop_key
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+
+    caption = (
+        f"{crop['emoji']} <b>{crop['name']}</b>\\n"
+        f"⏳ زمان رشد: {crop['hours']} ساعت\\n"
+        f"🍖 محصول: {crop['yield']} غذا\\n"
+        f"🌱 هزینه بذر: {crop['seed_price']} روح"
+    )
+    send_asset_card(chat_id, crop["image"], caption, kb, uid)
 
 
 def plant_crop(user_id, crop_key, chat_id, callback=None):
@@ -1500,6 +1660,7 @@ def plant_crop(user_id, crop_key, chat_id, callback=None):
         conn.commit()
     if callback: bot.answer_callback_query(callback.id, "بذر کاشته شد؛ بعد از زمان رشد برداشت کن.")
     else: bot.send_message(chat_id, f"🌱 {crop['name']} کاشته شد و {crop['hours']} ساعت دیگر آماده می‌شود.")
+    nav_save(chat_id, user_id, "section:farm", push=False)
     send_section(chat_id, "farm", user_id)
 
 
@@ -1517,7 +1678,64 @@ def harvest_crops(user_id, chat_id, callback=None):
         conn.commit()
     if callback: bot.answer_callback_query(callback.id, f"{total} غذا برداشت شد!")
     else: bot.send_message(chat_id, f"🌾 برداشت انجام شد؛ {total} غذا به انبار اضافه شد.")
+    nav_save(chat_id, user_id, "section:farm", push=False)
     send_section(chat_id, "farm", user_id)
+
+
+def show_soldier_detail(chat_id, uid, soldier_key):
+    spec = SOLDIER_TYPES.get(soldier_key)
+    if not spec:
+        send_section(chat_id, "soldiers", uid)
+        return
+
+    cur = "جم" if spec["currency"] == "gems" else "روح"
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        f"🛒 استخدام — {fmt_num(spec['price'])} {cur}",
+        callback_data="soldier:buy:" + soldier_key
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+
+    caption = (
+        f"🪖 <b>{spec['name']}</b>\\n"
+        f"💥 دمیج در هر حمله: {spec['damage'][0]} تا {spec['damage'][1]}\\n"
+        f"🍖 مصرف غذا در هر ۱۲ ساعت: {spec['food']} واحد\\n"
+        f"💰 قیمت: {fmt_num(spec['price'])} {cur}"
+    )
+    send_asset_card(chat_id, spec["image"], caption, kb, uid)
+
+
+def show_land_detail(chat_id, uid):
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        "🧱 خرید زمین اضافه", callback_data="farm:land"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+    send_asset_card(
+        chat_id, "lands/royal_farm.jpg",
+        "🌱 <b>زمین کشاورزی قلمرو دیو</b>\\n"
+        "هر بازیکن یک قطعه زمین رایگان دارد؛ "
+        "زمین‌های بیشتر با روح خریداری می‌شوند.",
+        kb, uid
+    )
+
+
+def show_food_detail(chat_id, uid):
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+    send_asset_card(
+        chat_id, "food/food_pack.jpg",
+        "🍖 <b>آذوقه سربازها</b>\\n"
+        "هر سرباز هر ۱۲ ساعت سهم غذای خود را مصرف می‌کند. "
+        "اگر ۴۸ ساعت غذا نرسد، فرار می‌کند.",
+        kb, uid
+    )
 
 
 def buy_soldier(user_id, soldier_key, chat_id, callback=None):
@@ -1536,6 +1754,7 @@ def buy_soldier(user_id, soldier_key, chat_id, callback=None):
         conn.execute("UPDATE players SET soldiers=(SELECT COUNT(*) FROM soldier_units WHERE user_id=?) WHERE user_id=?", (user_id,user_id))
         conn.commit()
     if callback: bot.answer_callback_query(callback.id, "سرباز استخدام شد!")
+    nav_save(chat_id, user_id, "section:soldiers", push=False)
     send_section(chat_id, "soldiers", user_id)
 
 
@@ -1701,11 +1920,73 @@ def recruit_soldier(message):
 
 
 
+def show_skin_detail(chat_id, uid, key):
+    item = SKIN_CATALOG.get(key)
+    if not item:
+        send_owned_message(chat_id, uid, "اسکین پیدا نشد.")
+        return
+
+    with closing(db()) as conn:
+        stock = conn.execute(
+            "SELECT sold_count FROM weapon_skin_stock WHERE month_key=? AND skin_key=?",
+            (skin_month_key(), key)
+        ).fetchone()
+    sold = int(stock["sold_count"]) if stock else 0
+
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        f"🛒 خرید · {item['price']:,} جم",
+        callback_data=f"skin:buy:{key}"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🎒 اسکین‌های من", callback_data="skin:mine"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+
+    caption = (
+        f"🎨 <b>{item['name']}</b>\\n"
+        f"🔫 تفنگ: {item['weapon']}\\n"
+        f"💥 افزایش دمیج: +{item['bonus']}%\\n"
+        f"💎 قیمت: {item['price']:,} جم\\n"
+        f"📦 موجودی این ماه: {max(0, 10-sold)} از ۱۰ نسخه"
+    )
+    send_asset_card(chat_id, item["image"], caption, kb, uid)
+
+
+def show_weapon_detail(chat_id, uid, weapon):
+    info = WEAPONS.get(weapon)
+    if not info:
+        send_section(chat_id, "shop", uid)
+        return
+
+    kb = types.InlineKeyboardMarkup()
+    if info["price"]:
+        cur = "جم" if info.get("currency") == "gems" else "روح"
+        kb.add(types.InlineKeyboardButton(
+            f"🛒 خرید {fmt_num(info['price'])} {cur}",
+            callback_data="weapon:buy:" + weapon
+        ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+
+    caption = (
+        f"{info['emoji']} <b>{escape(weapon)}</b>\\n"
+        f"💥 دمیج: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\\n"
+        f"🎯 مهمات: {'نامحدود' if not info['ammo'] else 'مصرفی'}\\n"
+        f"{escape(info['description'])}"
+    )
+    send_asset_card(chat_id, info["image"], caption, kb, uid)
+
+
 def skin_callback(call, data, uid):
     action = data[1] if len(data) > 1 else ""
 
     if action == "menu":
         bot.answer_callback_query(call.id)
+        nav_save(call.message.chat.id, uid, "skin:menu")
         skin_menu(call.message.chat.id, uid)
         return
 
@@ -1718,49 +1999,25 @@ def skin_callback(call, data, uid):
             bot.answer_callback_query(call.id, "تفنگ نامعتبر است.", show_alert=True)
             return
         bot.answer_callback_query(call.id)
+        nav_save(call.message.chat.id, uid, f"skin:gun:{index}")
         skin_gun_page(call.message.chat.id, uid, index)
         return
 
     if action == "mine":
         bot.answer_callback_query(call.id)
+        nav_save(call.message.chat.id, uid, "skin:mine")
         skin_mine_page(call.message.chat.id, uid)
         return
 
     if action == "view":
         key = data[2] if len(data) > 2 else ""
-        item = SKIN_CATALOG.get(key)
-        if not item:
+        if key not in SKIN_CATALOG:
             bot.answer_callback_query(call.id, "اسکین پیدا نشد.", show_alert=True)
             return
 
-        with closing(db()) as conn:
-            stock = conn.execute(
-                "SELECT sold_count FROM weapon_skin_stock WHERE month_key=? AND skin_key=?",
-                (skin_month_key(), key)
-            ).fetchone()
-            sold = int(stock["sold_count"]) if stock else 0
-
-        kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton(
-            f"🛒 خرید · {item['price']:,} جم",
-            callback_data=f"skin:buy:{key}"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "🎒 اسکین‌های من", callback_data="skin:mine"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "🔙 بازگشت", callback_data=f"skin:gun:{SKIN_WEAPONS.index(item['weapon']) + 1}"
-        ))
-
-        caption = (
-            f"🎨 <b>{item['name']}</b>\n"
-            f"🔫 تفنگ: {item['weapon']}\n"
-            f"💥 افزایش دمیج: +{item['bonus']}%\n"
-            f"💎 قیمت: {item['price']:,} جم\n"
-            f"📦 موجودی این ماه: {max(0, 10-sold)} از ۱۰ نسخه"
-        )
         bot.answer_callback_query(call.id)
-        send_asset_card(call.message.chat.id, item["image"], caption, kb)
+        nav_save(call.message.chat.id, uid, f"skin:detail:{key}")
+        show_skin_detail(call.message.chat.id, uid, key)
         return
 
     if action == "buy":
@@ -1908,22 +2165,21 @@ def expansion_callback(call):
         return
     if data[0] == "section":
         bot.answer_callback_query(call.id)
-        send_section(call.message.chat.id, data[1], uid); return
+        nav_save(call.message.chat.id, uid, "section:" + data[1])
+        send_section(call.message.chat.id, data[1], uid)
+        return
     if data[0] == "weapon" and data[1] == "buy":
         buy_weapon(call, ":".join(data[2:])); return
     if data[0] == "weapon" and data[1] == "view":
         weapon = ":".join(data[2:])
-        info = WEAPONS.get(weapon)
-        if not info:
-            bot.answer_callback_query(call.id, "سلاح پیدا نشد.", show_alert=True); return
-        kb = types.InlineKeyboardMarkup()
-        if info['price']:
-            cur = "جم" if info.get('currency') == 'gems' else "روح"
-            kb.add(types.InlineKeyboardButton(f"🛒 خرید {fmt_num(info['price'])} {cur}", callback_data="weapon:buy:" + weapon))
-        kb.add(types.InlineKeyboardButton("🔙 بازگشت به فروشگاه", callback_data="section:shop"))
+        if weapon not in WEAPONS:
+            bot.answer_callback_query(call.id, "سلاح پیدا نشد.", show_alert=True)
+            return
         bot.answer_callback_query(call.id)
-        send_asset_card(call.message.chat.id, info['image'], f"{info['emoji']} <b>{escape(weapon)}</b>\n💥 دمیج: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\n🎯 مهمات: {'نامحدود' if not info['ammo'] else 'مصرفی'}\n{escape(info['description'])}", kb)
+        nav_save(call.message.chat.id, uid, "weapon:detail:" + weapon)
+        show_weapon_detail(call.message.chat.id, uid, weapon)
         return
+
     if data[0] == "ammo":
         qty = max(1, min(100, int(data[2])))
         with closing(db()) as conn:
@@ -1936,19 +2192,20 @@ def expansion_callback(call):
                 bot.answer_callback_query(call.id, f"برای این بسته {fmt_num(price)} روح لازم داری.", show_alert=True); return
             conn.execute("UPDATE players SET souls=souls-?, ammo=ammo+? WHERE user_id=?", (price,qty,uid)); conn.commit()
         bot.answer_callback_query(call.id, f"{qty} فشنگ خریداری شد.")
+        nav_save(call.message.chat.id, uid, "section:shop", push=False)
         send_section(call.message.chat.id,"shop",uid); return
     if data[0] == "crop" and data[1] == "plant":
         plant_crop(uid,data[2],call.message.chat.id,call); return
     if data[0] == "crop" and data[1] == "view":
-        crop_key = data[2] if len(data)>2 else ""
-        crop = CROPS.get(crop_key)
-        if not crop:
-            bot.answer_callback_query(call.id,"محصول نامعتبر است.",show_alert=True); return
-        kb=types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton(f"🌱 کاشت {crop['name']} ({fmt_num(crop['seed_price'])} روح)",callback_data="crop:plant:"+crop_key))
-        kb.add(types.InlineKeyboardButton("🔙 بازگشت به زمین",callback_data="section:farm"))
+        crop_key = data[2] if len(data) > 2 else ""
+        if crop_key not in CROPS:
+            bot.answer_callback_query(call.id, "محصول نامعتبر است.", show_alert=True)
+            return
         bot.answer_callback_query(call.id)
-        send_asset_card(call.message.chat.id,crop['image'],f"{crop['emoji']} <b>{crop['name']}</b>\n⏳ زمان رشد: {crop['hours']} ساعت\n🍖 محصول: {crop['yield']} غذا\n🌱 هزینه بذر: {crop['seed_price']} روح",kb); return
+        nav_save(call.message.chat.id, uid, "crop:detail:" + crop_key)
+        show_crop_detail(call.message.chat.id, uid, crop_key)
+        return
+
     if data[0] == "farm":
         if data[1] == "land":
             with closing(db()) as conn:
@@ -1958,19 +2215,22 @@ def expansion_callback(call):
                     bot.answer_callback_query(call.id,f"قیمت زمین جدید {fmt_num(price)} روح است.",show_alert=True); return
                 conn.execute("UPDATE players SET souls=souls-?,land_plots=land_plots+1,land_level=land_level+1 WHERE user_id=?",(price,uid)); conn.commit()
             bot.answer_callback_query(call.id,"یک زمین جدید خریدی!")
+            nav_save(call.message.chat.id, uid, "section:farm", push=False)
             send_section(call.message.chat.id,"farm",uid); return
         if data[1] == "harvest": harvest_crops(uid,call.message.chat.id,call); return
     if data[0] == "soldier":
-        key=data[2] if len(data)>2 else ""
-        spec=SOLDIER_TYPES.get(key)
-        if not spec:
-            bot.answer_callback_query(call.id,"نوع سرباز نامعتبر است.",show_alert=True); return
-        if data[1] == "buy": buy_soldier(uid,key,call.message.chat.id,call); return
-        cur="جم" if spec['currency']=="gems" else "روح"
-        kb=types.InlineKeyboardMarkup().add(types.InlineKeyboardButton(f"🛒 استخدام — {fmt_num(spec['price'])} {cur}",callback_data="soldier:buy:"+key))
-        kb.add(types.InlineKeyboardButton("🔙 بازگشت به پادگان",callback_data="section:soldiers"))
+        key = data[2] if len(data) > 2 else ""
+        if data[1] == "buy":
+            buy_soldier(uid, key, call.message.chat.id, call)
+            return
+        if key not in SOLDIER_TYPES:
+            bot.answer_callback_query(call.id, "نوع سرباز نامعتبر است.", show_alert=True)
+            return
         bot.answer_callback_query(call.id)
-        send_asset_card(call.message.chat.id,spec['image'],f"🪖 <b>{spec['name']}</b>\n💥 دمیج در هر حمله: {spec['damage'][0]} تا {spec['damage'][1]}\n🍖 مصرف غذا در هر ۱۲ ساعت: {spec['food']} واحد\n💰 قیمت: {fmt_num(spec['price'])} {cur}",kb); return
+        nav_save(call.message.chat.id, uid, "soldier:detail:" + key)
+        show_soldier_detail(call.message.chat.id, uid, key)
+        return
+
     if data[0] == "health":
         if data[1] != "upgrade": return
         with closing(db()) as conn:
@@ -1985,6 +2245,7 @@ def expansion_callback(call):
             conn.execute(f"UPDATE players SET {field}={field}-?, max_hp=?, hp=MIN(max_hp+?, hp+?) WHERE user_id=?",(price,new_max,new_max-int(row['max_hp']),new_max-int(row['max_hp']),uid))
             conn.commit()
         bot.answer_callback_query(call.id,f"حداکثر جان به {new_max} افزایش یافت!")
+        nav_save(call.message.chat.id, uid, "section:health", push=False)
         send_section(call.message.chat.id,"health",uid); return
     if data[0] == "land":
         if data[1] == "buy":
@@ -1997,13 +2258,17 @@ def expansion_callback(call):
                 if row['souls']<price:
                     bot.send_message(call.message.chat.id,f"برای زمین بعدی {fmt_num(price)} روح لازم داری."); return
                 conn.execute("UPDATE players SET souls=souls-?,land_plots=land_plots+1,land_level=land_level+1 WHERE user_id=?",(price,uid)); conn.commit()
+            nav_save(call.message.chat.id, uid, "section:farm", push=False)
             send_section(call.message.chat.id,"farm",uid); return
-        kb=types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🧱 خرید زمین اضافه",callback_data="farm:land"))
-        kb.add(types.InlineKeyboardButton("🔙 بازگشت به زمین",callback_data="section:farm"))
         bot.answer_callback_query(call.id)
-        send_asset_card(call.message.chat.id,"lands/royal_farm.jpg","🌱 <b>زمین کشاورزی قلمرو دیو</b>\nهر بازیکن یک قطعه زمین رایگان دارد؛ زمین‌های بیشتر با روح خریداری می‌شوند.",kb); return
+        nav_save(call.message.chat.id, uid, "land:detail")
+        show_land_detail(call.message.chat.id, uid)
+        return
     if data[0] == "food":
-        send_asset_card(call.message.chat.id,"food/food_pack.jpg","🍖 <b>آذوقه سربازها</b>\nهر سرباز هر ۱۲ ساعت سهم غذای خود را مصرف می‌کند. اگر ۴۸ ساعت غذا نرسد، فرار می‌کند.",types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("🔙 انبار",callback_data="section:inventory"))); bot.answer_callback_query(call.id); return
+        bot.answer_callback_query(call.id)
+        nav_save(call.message.chat.id, uid, "food:detail")
+        show_food_detail(call.message.chat.id, uid)
+        return
     if data[0] == "clanwar":
         resolve_clan_battle(call,int(data[2]),data[1]=="accept"); return
     if data[0] == "clan":
@@ -2084,45 +2349,96 @@ def gate_check_callback(call):
         bot.answer_callback_query(call.id,"هنوز عضویتت تأیید نشده؛ اول عضو کانال شو.",show_alert=True)
 
 
-@bot.callback_query_handler(func=lambda c:c.data.startswith("collectview:"))
+def show_collectible_detail(chat_id, uid, kind, key):
+    catalog = DEMON_ITEMS if kind == "demon" else SHADOW_ITEMS
+    item = catalog.get(key)
+    if not item:
+        bot.send_message(chat_id, "آیتم پیدا نشد.")
+        return
+
+    name, rarity, currency, price, _ = item
+    cur = "جم" if currency == "gems" else "روح"
+
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        f"🛒 خرید {fmt_num(price)} {cur}",
+        callback_data=f"collect:{kind}:{key}"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل",
+        callback_data="nav:back"
+    ))
+
+    art = ASSET_DIR / "collectibles" / (key + ".jpg")
+    caption = f"<b>{name}</b>\\nکمیابی: {rarity}\\nقیمت: {fmt_num(price)} {cur}"
+
+    if art.exists():
+        with open(art, "rb") as photo:
+            sent = bot.send_photo(chat_id, photo, caption=caption, reply_markup=kb)
+    else:
+        sent = bot.send_message(chat_id, caption, reply_markup=kb)
+
+    register_ui_owner(chat_id, sent.message_id, uid)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith("collectview:"))
 def collectible_view_callback(call):
     if not channel_member(call.from_user.id):
-        bot.answer_callback_query(call.id,"ابتدا عضو کانال شو.",show_alert=True); return
-    try: _,kind,key=call.data.split(":")
-    except ValueError: bot.answer_callback_query(call.id,"درخواست نامعتبر است.",show_alert=True); return
-    catalog=DEMON_ITEMS if kind=="demon" else SHADOW_ITEMS
-    item=catalog.get(key)
-    if not item: bot.answer_callback_query(call.id,"آیتم پیدا نشد.",show_alert=True); return
-    name,rarity,currency,price,_=item
-    cur="جم" if currency=="gems" else "روح"
-    kb=types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton(f"🛒 خرید {fmt_num(price)} {cur}",callback_data=f"collect:{kind}:{key}"))
-    art=ASSET_DIR/"collectibles"/(key+".jpg")
-    caption=f"<b>{name}</b>\nکمیابی: {rarity}\nقیمت: {fmt_num(price)} {cur}"
+        bot.answer_callback_query(call.id, "ابتدا عضو کانال شو.", show_alert=True)
+        return
+
+    try:
+        _, kind, key = call.data.split(":")
+    except ValueError:
+        bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+        return
+
+    catalog = DEMON_ITEMS if kind == "demon" else SHADOW_ITEMS
+    if kind not in ("demon", "shadow") or key not in catalog:
+        bot.answer_callback_query(call.id, "آیتم پیدا نشد.", show_alert=True)
+        return
+
     bot.answer_callback_query(call.id)
-    if art.exists():
-        with open(art,"rb") as photo: sent=bot.send_photo(call.message.chat.id,photo,caption=caption,reply_markup=kb)
-    else: sent=bot.send_message(call.message.chat.id,caption,reply_markup=kb)
+    nav_save(call.message.chat.id, call.from_user.id, f"collectdetail:{kind}:{key}")
+    show_collectible_detail(call.message.chat.id, call.from_user.id, kind, key)
+
+
+def show_collection_page(chat_id, uid):
     with closing(db()) as conn:
-        conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(call.message.chat.id,sent.message_id,call.from_user.id)); conn.commit()
+        rows = conn.execute(
+            "SELECT kind,item_key FROM player_collectibles WHERE user_id=? ORDER BY id DESC",
+            (uid,)
+        ).fetchall()
+
+    lines = ["📚 <b>کلکسیون تو</b>", "━━━━━━━━━━━━━━━━━━"]
+    for row in rows:
+        catalog = DEMON_ITEMS if row["kind"] == "demon" else SHADOW_ITEMS
+        item = catalog.get(row["item_key"])
+        if item:
+            lines.append(("👹 " if row["kind"] == "demon" else "🌑 ") + item[0])
+
+    message_text = "\\n".join(lines) if len(lines) > 2 else "هنوز آیتمی در کلکسیونت نداری."
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+    send_owned_message(chat_id, uid, message_text, reply_markup=kb)
 
 
 @bot.callback_query_handler(func=lambda c:c.data.startswith("collect:") or c.data.startswith("collection:"))
 def collection_callback(call):
     if not channel_member(call.from_user.id):
-        bot.answer_callback_query(call.id,"ابتدا عضو کانال شو.",show_alert=True); send_join_gate(call.from_user.id); return
-    bits=call.data.split(":")
-    if bits[0]=="collection":
-        with closing(db()) as conn:
-            rows=conn.execute("SELECT kind,item_key,source,acquired_at FROM player_collectibles WHERE user_id=? ORDER BY id DESC",(call.from_user.id,)).fetchall()
-        lines=["📚 <b>کلکسیون تو</b>","━━━━━━━━━━━━━━━━━━"]
-        for r in rows:
-            catalog=DEMON_ITEMS if r["kind"]=="demon" else SHADOW_ITEMS
-            item=catalog.get(r["item_key"])
-            if item: lines.append(("👹 " if r["kind"]=="demon" else "🌑 ")+item[0])
-        bot.answer_callback_query(call.id)
-        bot.send_message(call.message.chat.id,"\n".join(lines) if len(lines)>2 else "هنوز آیتمی در کلکسیونت نداری.")
+        bot.answer_callback_query(call.id, "ابتدا عضو کانال شو.", show_alert=True)
+        send_join_gate(call.from_user.id)
         return
+
+    bits = call.data.split(":")
+    if bits[0] == "collection":
+        bot.answer_callback_query(call.id)
+        nav_save(call.message.chat.id, call.from_user.id, "collection:mine")
+        show_collection_page(call.message.chat.id, call.from_user.id)
+        return
+
     _,kind,key=bits
     catalog=DEMON_ITEMS if kind=="demon" else SHADOW_ITEMS
     item=catalog.get(key)
