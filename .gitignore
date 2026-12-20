@@ -4,3 +4,6 @@
 __pycache__/
 *.pyc
 bot_before_*.py
+.ethiodeploy/
+bot.py.nav_backup
+.env.example

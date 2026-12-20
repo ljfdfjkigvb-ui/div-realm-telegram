@@ -367,6 +367,24 @@ def init_db():
                     "INSERT INTO soldier_units(user_id,soldier_type,recruited_at,last_fed,hungry_since) VALUES(?,'infantry',?,?,0)",
                     [(legacy["user_id"], now, now) for _ in range(count)]
                 )
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS player_referrals (
+                invitee_id INTEGER PRIMARY KEY,
+                inviter_id INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_player_referrals_inviter
+            ON player_referrals(inviter_id)
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS pending_referrals (
+                user_id INTEGER PRIMARY KEY,
+                inviter_id INTEGER NOT NULL,
+                created_at REAL NOT NULL
+            )
+        """)
         conn.commit()
 
 
@@ -457,6 +475,72 @@ def nav_render(chat_id, user, page):
         send_profile(chat_id, user)
 
 
+
+def save_pending_referral(user, payload):
+    """Keep a valid referral until the user passes the channel gate."""
+    match = re.fullmatch(r"ref_(\d+)", payload or "")
+    if not match:
+        return
+
+    inviter_id = int(match.group(1))
+    if inviter_id == user.id:
+        return
+
+    with closing(db()) as conn:
+        exists = conn.execute(
+            "SELECT 1 FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+        inviter = conn.execute(
+            "SELECT 1 FROM players WHERE user_id=?", (inviter_id,)
+        ).fetchone()
+
+        if exists or not inviter:
+            return
+
+        conn.execute(
+            "INSERT OR IGNORE INTO pending_referrals(user_id,inviter_id,created_at) VALUES(?,?,?)",
+            (user.id, inviter_id, time.time())
+        )
+        conn.commit()
+
+
+def register_new_player_referral(user):
+    """Create the player and count a referral only for a genuinely new account."""
+    with closing(db()) as conn:
+        existing = conn.execute(
+            "SELECT 1 FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+
+    if existing:
+        with closing(db()) as conn:
+            conn.execute("DELETE FROM pending_referrals WHERE user_id=?", (user.id,))
+            conn.commit()
+        get_player(user)
+        return
+
+    get_player(user)
+
+    with closing(db()) as conn:
+        pending = conn.execute(
+            "SELECT inviter_id FROM pending_referrals WHERE user_id=?", (user.id,)
+        ).fetchone()
+
+        if pending:
+            inviter_id = int(pending["inviter_id"])
+            inviter_exists = conn.execute(
+                "SELECT 1 FROM players WHERE user_id=?", (inviter_id,)
+            ).fetchone()
+
+            if inviter_exists and inviter_id != user.id:
+                conn.execute(
+                    "INSERT OR IGNORE INTO player_referrals(invitee_id,inviter_id,created_at) VALUES(?,?,?)",
+                    (user.id, inviter_id, time.time())
+                )
+
+        conn.execute("DELETE FROM pending_referrals WHERE user_id=?", (user.id,))
+        conn.commit()
+
+
 def get_player(user, conn=None):
     own = conn is None
     conn = conn or db()
@@ -523,6 +607,7 @@ def main_keyboard(chat_type="private"):
                types.InlineKeyboardButton("🌑 شاپ سایه", callback_data="menu:shadow"))
         kb.add(types.InlineKeyboardButton("📚 کلکسیون من", callback_data="collection:mine"))
         kb.add(types.InlineKeyboardButton("🎨 اسکین اسلحه", callback_data="skin:menu"))
+        kb.add(types.InlineKeyboardButton("🎁 دعوت دوستان", callback_data="menu:invite"))
     else:
         kb.add(types.InlineKeyboardButton("🏆 رتبه‌بندی", callback_data="menu:leaderboard"),
                types.InlineKeyboardButton("📖 راهنما", callback_data="menu:help"))
@@ -630,8 +715,14 @@ def send_menu(chat_id, name="جنگجو"):
 
 @bot.message_handler(commands=["start"])
 def start(message):
-    if message.chat.type == "private" and not channel_member(message.from_user.id):
-        send_join_gate(message.chat.id); return
+    parts = (message.text or "").split(maxsplit=1)
+    payload = parts[1].strip() if len(parts) > 1 else ""
+    if message.chat.type == "private":
+        save_pending_referral(message.from_user, payload)
+        if not channel_member(message.from_user.id):
+            send_join_gate(message.chat.id)
+            return
+        register_new_player_referral(message.from_user)
     send_profile(message.chat.id, message.from_user)
 
 
@@ -977,7 +1068,54 @@ def main_menu_callback(call):
     get_player(user)
     bot.answer_callback_query(call.id)
 
-    if action == "inventory":
+    if action == "invite":
+        username = bot.get_me().username
+        invite_link = f"https://t.me/{username}?start=ref_{user.id}"
+
+        with closing(db()) as conn:
+            count = conn.execute(
+                "SELECT COUNT(*) FROM player_referrals WHERE inviter_id=?",
+                (user.id,)
+            ).fetchone()[0]
+            leaders = conn.execute(
+                "SELECT p.first_name, COUNT(r.invitee_id) AS total "
+                "FROM player_referrals r "
+                "JOIN players p ON p.user_id=r.inviter_id "
+                "GROUP BY r.inviter_id "
+                "ORDER BY total DESC, r.inviter_id ASC LIMIT 5"
+            ).fetchall()
+
+        lines = [
+            "🎁 <b>دعوت دوستان به قلمرو دیو</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"👥 دعوت‌های موفق تو: <b>{count}</b>",
+            "",
+            "🔗 لینک اختصاصی تو:",
+            f"<code>{escape(invite_link)}</code>",
+            "",
+            "با فرستادن لینک بالا، دوستانت رو به قلمرو دعوت کن!",
+            "فقط ثبت‌نام بازیکنان جدید بعد از عضویت در کانال محاسبه می‌شه.",
+            "",
+            "🏆 <b>برترین دعوت‌کنندگان</b>"
+        ]
+        if leaders:
+            for i, row in enumerate(leaders, 1):
+                name = escape(row["first_name"] or "بازیکن")
+                lines.append(f"{i}. {name} — {row['total']} دعوت")
+        else:
+            lines.append("هنوز دعوت موفقی ثبت نشده.")
+
+        lines.extend([
+            "",
+            "🎖 <b>جوایز مسابقه ۷ روزه</b>",
+            "🥇 ۲۰٬۰۰۰ جم | 🥈 ۱۵٬۰۰۰ جم | 🥉 ۱۰٬۰۰۰ جم",
+            "رتبه چهارم: ۷٬۰۰۰ جم | رتبه پنجم: ۵٬۰۰۰ جم",
+            "",
+            "جوایز پس از پایان مسابقه و بررسی دعوت‌ها تأیید می‌شن."
+        ])
+        bot.send_message(chat_id, "\\n".join(lines), reply_markup=back_keyboard())
+
+    elif action == "inventory":
         nav_save(chat_id, user.id, "section:inventory")
         send_section(chat_id, "inventory", user.id)
     elif action == "leaderboard":
@@ -2344,6 +2482,7 @@ def send_join_gate(chat_id):
 def gate_check_callback(call):
     if channel_member(call.from_user.id):
         bot.answer_callback_query(call.id,"عضویت تأیید شد!")
+        register_new_player_referral(call.from_user)
         send_profile(call.message.chat.id,call.from_user)
     else:
         bot.answer_callback_query(call.id,"هنوز عضویتت تأیید نشده؛ اول عضو کانال شو.",show_alert=True)
