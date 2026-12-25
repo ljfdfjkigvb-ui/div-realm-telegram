@@ -1405,22 +1405,27 @@ def text_router(message):
 
     if (
         message.chat.type in ("group", "supergroup")
-        and text == "دیو"
+        and text == "دیو این"
         and message.reply_to_message
         and message.reply_to_message.from_user
         and not message.reply_to_message.from_user.is_bot
     ):
         target = message.reply_to_message.from_user
-        kb = types.InlineKeyboardMarkup()
-        kb.add(types.InlineKeyboardButton(
-            "دیو این",
-            callback_data=f"deu:profile:{target.id}"
-        ))
-        bot.reply_to(
-            message,
-            "برای دیدن شناسنامه این بازیکن دکمه را بزن:",
-            reply_markup=kb
-        )
+        with closing(db()) as conn:
+            row = conn.execute(
+                "SELECT * FROM players WHERE user_id=?",
+                (target.id,)
+            ).fetchone()
+
+        if row is None:
+            bot.reply_to(message, "این بازیکن هنوز شناسنامه‌ای در قلمرو ندارد.")
+        else:
+            ui_send_text(
+                message.chat.id,
+                profile_text(row),
+                parse_mode="HTML",
+                reply_markup=None
+            )
         return
     if text.startswith("/sethuntgroup"):
         set_hunt_group(message); return
@@ -1630,7 +1635,7 @@ def text_router(message):
         farm_action(message, "harvest"); return
     if text == "دیو سرباز":
         recruit_soldier(message); return
-    if text in ("دیو من", "👹 دیو من", "دیو این"):
+    if text in ("دیو من", "👹 دیو من"):
         send_profile(message.chat.id, message.from_user)
         return
     if text == "🎒 انبار":
