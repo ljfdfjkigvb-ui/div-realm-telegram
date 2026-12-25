@@ -1196,7 +1196,7 @@ def send_shop_hub(chat_id, user_id):
 
     sent = ui_send_text(
         chat_id,
-        "🛒 <b>فروشگاه جامع قلمرو دیو</b>\\n\\n"
+        "🛒 <b>فروشگاه جامع قلمرو دیو</b>\n\n"
         "دسته موردنظرت رو انتخاب کن:",
         reply_markup=kb
     )
