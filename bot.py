@@ -1420,12 +1420,7 @@ def text_router(message):
         if row is None:
             bot.reply_to(message, "این بازیکن هنوز شناسنامه‌ای در قلمرو ندارد.")
         else:
-            ui_send_text(
-                message.chat.id,
-                profile_text(row),
-                parse_mode="HTML",
-                reply_markup=None
-            )
+            send_profile(message.chat.id, target)
         return
     if text.startswith("/sethuntgroup"):
         set_hunt_group(message); return
