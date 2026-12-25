@@ -1,3 +1,5 @@
+import threading
+from functools import wraps
 # -*- coding: utf-8 -*-
 """
 Div Realm Telegram Bot
@@ -36,7 +38,7 @@ if ENV_FILE.is_file():
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
 ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or "0")
-DB_PATH = os.getenv("DB_PATH", "/opt/div_realm/div_realm.sqlite3")
+DB_PATH = os.getenv("DB_PATH", "/data/div_realm.sqlite3")
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
 
 CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
@@ -464,13 +466,6 @@ def nav_render(chat_id, user, page):
         show_land_detail(chat_id, user.id)
     elif page == "food:detail":
         show_food_detail(chat_id, user.id)
-    elif page.startswith("collectshop:"):
-        show_collectible_shop(chat_id, user.id, page.split(":", 1)[1])
-    elif page.startswith("collectdetail:"):
-        _, kind, key = page.split(":", 2)
-        show_collectible_detail(chat_id, user.id, kind, key)
-    elif page == "collection:mine":
-        show_collection_page(chat_id, user.id)
     else:
         send_profile(chat_id, user)
 
@@ -603,9 +598,6 @@ def main_keyboard(chat_type="private"):
         kb.add(types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health"),
                types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🌾 زمین کشاورزی", callback_data="section:farm"))
-        kb.add(types.InlineKeyboardButton("👹 فروشگاه دیو شیطان", callback_data="menu:demon"),
-               types.InlineKeyboardButton("🌑 شاپ سایه", callback_data="menu:shadow"))
-        kb.add(types.InlineKeyboardButton("📚 کلکسیون من", callback_data="collection:mine"))
         kb.add(types.InlineKeyboardButton("🎨 اسکین اسلحه", callback_data="skin:menu"))
         kb.add(types.InlineKeyboardButton("🎁 دعوت دوستان", callback_data="menu:invite"))
     else:
@@ -687,18 +679,24 @@ def send_profile(chat_id, user):
     get_player(user)
     row = refresh_player(user.id)
     caption = profile_text(row)
+    if getattr(_ui_edit_context, "message", None) is not None:
+        sent = ui_send_text(chat_id, caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
+        with closing(db()) as conn:
+            conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user.id))
+            conn.commit()
+        return
     # Show the Telegram account avatar when the player has a profile photo.
     try:
         photos = bot.get_user_profile_photos(user.id, limit=1)
         if photos.total_count and photos.photos:
             photo_id = photos.photos[0][-1].file_id
-            sent=bot.send_photo(chat_id, photo_id, caption=caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
+            sent=ui_send_photo(chat_id, photo_id, caption=caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
             with closing(db()) as conn:
                 conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user.id)); conn.commit()
             return
     except ApiTelegramException as exc:
         log.info("Profile photo unavailable for %s: %s", user.id, exc)
-    sent=bot.send_message(chat_id, caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
+    sent=ui_send_text(chat_id, caption, reply_markup=main_keyboard(bot.get_chat(chat_id).type))
     with closing(db()) as conn:
         conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user.id)); conn.commit()
 
@@ -737,7 +735,7 @@ def help_command(message):
 
 
 def show_help(chat_id):
-    bot.send_message(
+    ui_send_text(
         chat_id,
         "📖 <b>راهنمای قلمرو دیو</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -945,7 +943,155 @@ def economy_callback(call):
     )
 
 
+# --- In-place Telegram menu navigation ---
+_ui_edit_context = threading.local()
+
+def in_place_ui_callback(func):
+    @wraps(func)
+    def wrapped(call, *args, **kwargs):
+        previous = getattr(_ui_edit_context, "message", None)
+        _ui_edit_context.message = call.message
+        try:
+            return func(call, *args, **kwargs)
+        finally:
+            _ui_edit_context.message = previous
+    return wrapped
+
+
+def _ui_edit_kwargs(kwargs):
+    allowed = (
+        "parse_mode",
+        "entities",
+        "disable_web_page_preview",
+        "link_preview_options",
+    )
+    return {key: kwargs[key] for key in allowed if key in kwargs}
+
+
+def ui_send_text(chat_id, text, *args, **kwargs):
+    target = getattr(_ui_edit_context, "message", None)
+    if target is None:
+        return bot.send_message(chat_id, text, *args, **kwargs)
+
+    markup = kwargs.get("reply_markup")
+    edit_kwargs = _ui_edit_kwargs(kwargs)
+    message_id = target.message_id
+
+    content_type = getattr(target, "content_type", None)
+    has_text = getattr(target, "text", None) is not None
+    has_caption = getattr(target, "caption", None) is not None
+
+    # پیام متنی را با متن ویرایش می‌کنیم.
+    if content_type == "text" or has_text:
+        try:
+            bot.edit_message_text(
+                text=text,
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=markup,
+                **edit_kwargs
+            )
+            return target
+        except ApiTelegramException as exc:
+            error = str(exc).lower()
+            if "message is not modified" in error:
+                return target
+            if "there is no text in the message to edit" not in error:
+                raise
+
+    # رسانه‌هایی که امکان ویرایش کپشن دارند.
+    editable_media = (
+        "photo", "video", "animation", "document", "audio"
+    )
+
+    if content_type in editable_media or has_caption:
+        try:
+            bot.edit_message_caption(
+                caption=text,
+                chat_id=chat_id,
+                message_id=message_id,
+                reply_markup=markup,
+                **edit_kwargs
+            )
+            return target
+        except ApiTelegramException as exc:
+            error = str(exc).lower()
+            if "message is not modified" in error:
+                return target
+            if not any(term in error for term in (
+                "there is no caption",
+                "message can't be edited",
+                "message cannot be edited",
+                "there is no text in the message to edit",
+            )):
+                raise
+
+    # پیام‌هایی مثل استیکر که ویرایش متنی یا کپشن ندارند.
+    return bot.send_message(chat_id, text, *args, **kwargs)
+
+
+def ui_send_photo(chat_id, photo, *args, **kwargs):
+    target = getattr(_ui_edit_context, "message", None)
+    if target is None:
+        return bot.send_photo(chat_id, photo, *args, **kwargs)
+
+    caption = kwargs.get("caption")
+    markup = kwargs.get("reply_markup")
+    edit_kwargs = _ui_edit_kwargs(kwargs)
+    media = types.InputMediaPhoto(
+        media=photo,
+        caption=caption,
+        parse_mode=edit_kwargs.get("parse_mode"),
+    )
+    try:
+        bot.edit_message_media(
+            media=media,
+            chat_id=chat_id,
+            message_id=target.message_id,
+            reply_markup=markup,
+        )
+    except ApiTelegramException as exc:
+        if "message is not modified" not in str(exc).lower():
+            raise
+    return target
+
+# --- End in-place navigation helpers ---
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("deu:profile:"))
+@in_place_ui_callback
+def show_replied_player_profile(call):
+    try:
+        target_id = int(call.data.rsplit(":", 1)[1])
+    except (ValueError, IndexError):
+        bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+        return
+
+    # فقط خواندن اطلاعات موجود؛ هیچ حسابی ساخته یا به‌روزرسانی نمی‌شود.
+    with closing(db()) as conn:
+        row = conn.execute(
+            "SELECT * FROM players WHERE user_id=?",
+            (target_id,)
+        ).fetchone()
+
+    if row is None:
+        bot.answer_callback_query(
+            call.id,
+            "این کاربر هنوز شناسنامه‌ای در قلمرو ندارد.",
+            show_alert=True
+        )
+        return
+
+    bot.answer_callback_query(call.id)
+    ui_send_text(
+        call.message.chat.id,
+        profile_text(row),
+        parse_mode="HTML",
+        reply_markup=None
+    )
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith("nav:"))
+@in_place_ui_callback
 def navigation_callback(call):
     chat_id = call.message.chat.id
     user = call.from_user
@@ -961,15 +1107,7 @@ def navigation_callback(call):
         nav_save(chat_id, user.id, "profile", push=False)
         row = refresh_player(user.id)
         bot.answer_callback_query(call.id)
-        try:
-            bot.edit_message_text(
-                profile_text(row),
-                chat_id,
-                call.message.message_id,
-                reply_markup=main_keyboard(call.message.chat.type)
-            )
-        except ApiTelegramException:
-            send_profile(chat_id, user)
+        send_profile(chat_id, user)
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("shop:"))
 def shop_callback(call):
@@ -1033,12 +1171,7 @@ def send_shop_hub(chat_id, user_id):
         types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health")
     )
     kb.add(
-        types.InlineKeyboardButton("🎨 اسکین تفنگ‌ها", callback_data="skin:menu"),
-        types.InlineKeyboardButton("👹 فروشگاه دیو", callback_data="menu:demon")
-    )
-    kb.add(
-        types.InlineKeyboardButton("🌑 فروشگاه سایه", callback_data="menu:shadow"),
-        types.InlineKeyboardButton("📚 کلکسیون من", callback_data="collection:mine")
+        types.InlineKeyboardButton("🎨 اسکین تفنگ‌ها", callback_data="skin:menu")
     )
     kb.add(
         types.InlineKeyboardButton("🍖 آذوقه سربازها", callback_data="food:view"),
@@ -1046,7 +1179,7 @@ def send_shop_hub(chat_id, user_id):
     )
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
 
-    sent = bot.send_message(
+    sent = ui_send_text(
         chat_id,
         "🛒 <b>فروشگاه جامع قلمرو دیو</b>\\n\\n"
         "دسته موردنظرت رو انتخاب کن:",
@@ -1061,6 +1194,7 @@ def send_shop_hub(chat_id, user_id):
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("menu:"))
+@in_place_ui_callback
 def main_menu_callback(call):
     user = call.from_user
     chat_id = call.message.chat.id
@@ -1113,7 +1247,7 @@ def main_menu_callback(call):
             "",
             "جوایز پس از پایان مسابقه و بررسی دعوت‌ها تأیید می‌شن."
         ])
-        bot.send_message(chat_id, "\\n".join(lines), reply_markup=back_keyboard())
+        ui_send_text(chat_id, "\\n".join(lines), reply_markup=back_keyboard())
 
     elif action == "inventory":
         nav_save(chat_id, user.id, "section:inventory")
@@ -1130,7 +1264,7 @@ def main_menu_callback(call):
             lines.append(f"{i}. <b>{name}</b> — سطح {row['level']} | پیروزی {row['wins']}")
         if not rows:
             lines.append("هنوز بازیکنی ثبت نشده است.")
-        bot.send_message(chat_id, "\n".join(lines), reply_markup=back_keyboard())
+        ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
     elif action == "help":
         show_help(chat_id)
     elif action == "vault":
@@ -1148,12 +1282,6 @@ def main_menu_callback(call):
     elif action == "shop":
         nav_save(chat_id, user.id, "hub")
         send_shop_hub(chat_id, user.id)
-    elif action == "demon":
-        nav_save(chat_id, user.id, "collectshop:demon")
-        show_collectible_shop(chat_id,user.id,"demon")
-    elif action == "shadow":
-        nav_save(chat_id, user.id, "collectshop:shadow")
-        show_collectible_shop(chat_id,user.id,"shadow")
 
 
 def handle_attack(message):
@@ -1259,6 +1387,26 @@ def handle_attack(message):
 @bot.message_handler(func=lambda m: m.text is not None, content_types=["text"])
 def text_router(message):
     text = message.text.strip()
+
+    if (
+        message.chat.type in ("group", "supergroup")
+        and text == "دیو"
+        and message.reply_to_message
+        and message.reply_to_message.from_user
+        and not message.reply_to_message.from_user.is_bot
+    ):
+        target = message.reply_to_message.from_user
+        kb = types.InlineKeyboardMarkup()
+        kb.add(types.InlineKeyboardButton(
+            "دیو این",
+            callback_data=f"deu:profile:{target.id}"
+        ))
+        bot.reply_to(
+            message,
+            "برای دیدن شناسنامه این بازیکن دکمه را بزن:",
+            reply_markup=kb
+        )
+        return
     if text.startswith("/sethuntgroup"):
         set_hunt_group(message); return
     if text.startswith("/confirmreceipt"):
@@ -1367,15 +1515,6 @@ def text_router(message):
                 conn.execute("DELETE FROM user_states WHERE user_id=?",(message.from_user.id,)); conn.commit()
                 bot.reply_to(message,f"مبلغ {amount:,} تومان ثبت شد. حالا پرداخت را انجام بده و عکس رسید را همین‌جا بفرست.")
                 return
-    if text=="دیو شیطان": show_collectible_shop(message.chat.id,message.from_user.id,"demon"); return
-    if text=="شاپ سایه": show_collectible_shop(message.chat.id,message.from_user.id,"shadow"); return
-    if text=="دیو کلکسیون":
-        with closing(db()) as conn: rows=conn.execute("SELECT kind,item_key FROM player_collectibles WHERE user_id=?",(message.from_user.id,)).fetchall()
-        names=[]
-        for r in rows:
-            item=(DEMON_ITEMS if r["kind"]=="demon" else SHADOW_ITEMS).get(r["item_key"])
-            if item: names.append(item[0])
-        bot.reply_to(message,"📚 کلکسیون تو:\n"+("\n".join(names) if names else "هنوز خالی است.")); return
     if text.startswith("دیو روح دادن"):
         if message.chat.type not in ("group", "supergroup"):
             bot.reply_to(message, "این دستور فقط داخل گروه قابل استفاده است.")
@@ -1454,18 +1593,6 @@ def text_router(message):
             log.exception("Could not notify soul transfer recipient")
         return
 
-    if message.reply_to_message and message.reply_to_message.from_user and text:
-        with closing(db()) as conn:
-            hunt=conn.execute("SELECT * FROM demon_hunts WHERE chat_id=? AND message_id=? AND active=1 AND expires_at>? ORDER BY id DESC LIMIT 1",(message.chat.id,message.reply_to_message.message_id,time.time())).fetchone()
-            if hunt:
-                if text.strip().upper()!=hunt["answer"]:
-                    bot.reply_to(message,"❌ کد شکار درست نیست."); return
-                cur=conn.execute("UPDATE demon_hunts SET winner_id=?,active=0 WHERE id=? AND active=1",(message.from_user.id,hunt["id"]))
-                if cur.rowcount:
-                    conn.execute("INSERT OR IGNORE INTO player_collectibles(user_id,kind,item_key,acquired_at,source) VALUES(?,?,?,?,?)",(message.from_user.id,"demon",hunt["item_key"],time.time(),"hunt")); conn.commit()
-                    item=DEMON_ITEMS[hunt["item_key"]]
-                    bot.reply_to(message,f"🏆 تبریک! {item[0]} به کلکسیونت اضافه شد."); return
-                bot.reply_to(message,"این شکار قبلاً برنده داشته است."); return
     if text in ("دیو دیو", "دیو شلیک"):
         handle_attack(message)
         return
@@ -1629,12 +1756,9 @@ def send_section(chat_id, section, user_id=None):
     kb = section_keyboard(section, user_id)
     path = ASSET_DIR / filename
     if section == "shop":
-        sent=bot.send_message(chat_id, caption, reply_markup=kb)
-    elif path.exists():
-        with open(path, "rb") as photo:
-            sent=bot.send_photo(chat_id, photo, caption=caption, reply_markup=kb)
+        sent=ui_send_text(chat_id, caption, reply_markup=kb)
     else:
-        sent=bot.send_message(chat_id, caption, reply_markup=kb)
+        sent=ui_send_text(chat_id, caption, reply_markup=kb)
     if user_id:
         with closing(db()) as conn:
             conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user_id)); conn.commit()
@@ -1658,8 +1782,13 @@ def register_ui_owner(chat_id, message_id, user_id):
         conn.commit()
 
 
+
+
+
+
+
 def send_owned_message(chat_id, user_id, *args, **kwargs):
-    sent = bot.send_message(chat_id, *args, **kwargs)
+    sent = ui_send_text(chat_id, *args, **kwargs)
     register_ui_owner(chat_id, sent.message_id, user_id)
     return sent
 
@@ -1733,15 +1862,9 @@ def skin_mine_page(chat_id, uid):
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
     path = ASSET_DIR / relpath
-    if path.exists():
-        with open(path, "rb") as photo:
-            sent = bot.send_photo(chat_id, photo, caption=caption, reply_markup=keyboard)
-            if user_id is not None:
-                register_ui_owner(chat_id, sent.message_id, user_id)
-    else:
-        sent = bot.send_message(chat_id, caption, reply_markup=keyboard)
-        if user_id is not None:
-            register_ui_owner(chat_id, sent.message_id, user_id)
+    sent = ui_send_text(chat_id, caption, reply_markup=keyboard)
+    if user_id is not None:
+        register_ui_owner(chat_id, sent.message_id, user_id)
 
 
 def open_game_section(message, section):
@@ -2294,6 +2417,7 @@ def skin_callback(call, data, uid):
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:")))
+@in_place_ui_callback
 def expansion_callback(call):
     data = call.data.split(":")
     uid = call.from_user.id
@@ -2479,6 +2603,7 @@ def send_join_gate(chat_id):
 
 
 @bot.callback_query_handler(func=lambda c:c.data=="gate:check")
+@in_place_ui_callback
 def gate_check_callback(call):
     if channel_member(call.from_user.id):
         bot.answer_callback_query(call.id,"عضویت تأیید شد!")
@@ -2492,7 +2617,7 @@ def show_collectible_detail(chat_id, uid, kind, key):
     catalog = DEMON_ITEMS if kind == "demon" else SHADOW_ITEMS
     item = catalog.get(key)
     if not item:
-        bot.send_message(chat_id, "آیتم پیدا نشد.")
+        ui_send_text(chat_id, "آیتم پیدا نشد.")
         return
 
     name, rarity, currency, price, _ = item
@@ -2511,17 +2636,16 @@ def show_collectible_detail(chat_id, uid, kind, key):
     art = ASSET_DIR / "collectibles" / (key + ".jpg")
     caption = f"<b>{name}</b>\\nکمیابی: {rarity}\\nقیمت: {fmt_num(price)} {cur}"
 
-    if art.exists():
-        with open(art, "rb") as photo:
-            sent = bot.send_photo(chat_id, photo, caption=caption, reply_markup=kb)
-    else:
-        sent = bot.send_message(chat_id, caption, reply_markup=kb)
+    sent = ui_send_text(chat_id, caption, reply_markup=kb)
 
     register_ui_owner(chat_id, sent.message_id, uid)
 
 
 @bot.callback_query_handler(func=lambda c: c.data.startswith("collectview:"))
+@in_place_ui_callback
 def collectible_view_callback(call):
+    bot.answer_callback_query(call.id, "این بخش از بازی حذف شده است.", show_alert=True)
+    return
     if not channel_member(call.from_user.id):
         bot.answer_callback_query(call.id, "ابتدا عضو کانال شو.", show_alert=True)
         return
@@ -2565,7 +2689,10 @@ def show_collection_page(chat_id, uid):
 
 
 @bot.callback_query_handler(func=lambda c:c.data.startswith("collect:") or c.data.startswith("collection:"))
+@in_place_ui_callback
 def collection_callback(call):
+    bot.answer_callback_query(call.id, "این بخش از بازی حذف شده است.", show_alert=True)
+    return
     if not channel_member(call.from_user.id):
         bot.answer_callback_query(call.id, "ابتدا عضو کانال شو.", show_alert=True)
         send_join_gate(call.from_user.id)
@@ -2593,11 +2720,8 @@ def collection_callback(call):
         conn.execute("INSERT INTO player_collectibles(user_id,kind,item_key,acquired_at,source) VALUES(?,?,?,?,?)",(call.from_user.id,kind,key,time.time(),"shop"))
         conn.commit()
     bot.answer_callback_query(call.id,"به کلکسیونت اضافه شد!")
-    art_path=ASSET_DIR/"collectibles"/(key+".jpg")
     caption=f"🎉 <b>{name}</b> به کلکسیونت اضافه شد.\nکمیابی: {rarity}"
-    if art_path.exists():
-        with open(art_path,"rb") as photo: bot.send_photo(call.message.chat.id,photo,caption=caption)
-    else: bot.send_message(call.message.chat.id,caption)
+    bot.send_message(call.message.chat.id, caption)
 
 
 def show_collectible_shop(chat_id,uid,kind):
@@ -2611,9 +2735,7 @@ def show_collectible_shop(chat_id,uid,kind):
     kb.add(types.InlineKeyboardButton("📚 کلکسیون من",callback_data="collection:mine"))
     preview=ASSET_DIR/"collectibles"/("inferno.jpg" if kind=="demon" else "shadow_blade.jpg")
     caption=f"{title}\nبرای خرید هر شخصیت روی نامش بزن. آیتم‌های تکراری قابل خرید نیستند."
-    if preview.exists():
-        with open(preview,"rb") as photo: sent=bot.send_photo(chat_id,photo,caption=caption,reply_markup=kb)
-    else: sent=bot.send_message(chat_id,caption,reply_markup=kb)
+    sent=ui_send_text(chat_id,caption,reply_markup=kb)
     with closing(db()) as conn:
         conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,uid)); conn.commit()
 
@@ -2684,8 +2806,6 @@ def main():
     import threading
     upkeep_thread = threading.Thread(target=upkeep_loop, daemon=True, name="soldier-upkeep")
     upkeep_thread.start()
-    hunt_thread = threading.Thread(target=hunt_loop, daemon=True, name="demon-hunt-scheduler")
-    hunt_thread.start()
     # Polling should be run by exactly one process/service for this token.
     bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
 
