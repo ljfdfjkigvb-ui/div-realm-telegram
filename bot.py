@@ -37,7 +37,16 @@ if ENV_FILE.is_file():
             os.environ.setdefault(key, value)
 
 BOT_TOKEN = os.getenv("BOT_TOKEN", "").strip()
-ADMIN_ID = int(os.getenv("ADMIN_ID", "0") or "0")
+ADMIN_IDS = {
+    int(x.strip())
+    for x in os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", "0")).split(",")
+    if x.strip().isdigit() and int(x.strip()) > 0
+}
+ADMIN_ID = next(iter(ADMIN_IDS), 0)
+
+def is_admin(user_id):
+    return user_id in ADMIN_IDS
+
 DB_PATH = os.getenv("DB_PATH", "/data/div_realm.sqlite3")
 ASSET_DIR = Path(__file__).resolve().parent / "assets"
 
@@ -764,7 +773,7 @@ def show_help(chat_id):
 
 @bot.message_handler(commands=["addgem", "delgem", "addsouls", "delsouls", "player"])
 def admin_commands(message):
-    if message.from_user.id != ADMIN_ID or ADMIN_ID == 0:
+    if not is_admin(message.from_user.id):
         return
     parts = message.text.split()
     cmd = parts[0].split("@")[0]
@@ -818,7 +827,7 @@ def receipt_photo(message):
             (time.time(), receipt_id)
         )
         conn.commit()
-    if ADMIN_ID == 0:
+    if not ADMIN_IDS:
         bot.reply_to(message, "رسید ثبت شد، اما شناسه مدیر هنوز تنظیم نشده است.")
         return
     caption = (
@@ -835,12 +844,18 @@ def receipt_photo(message):
         types.InlineKeyboardButton("✅ تأیید و واریز جم", callback_data=f"receipt:ok:{receipt_id}"),
         types.InlineKeyboardButton("❌ رد رسید", callback_data=f"receipt:no:{receipt_id}")
     )
-    try:
-        bot.send_photo(ADMIN_ID, message.photo[-1].file_id, caption=caption, reply_markup=kb)
-        bot.reply_to(message, "✅ رسیدت برای مدیر ارسال شد. بعد از بررسی دستی نتیجه اعلام می‌شود.")
-    except ApiTelegramException as exc:
-        log.exception("Could not forward receipt: %s", exc)
-        bot.reply_to(message, "ارسال رسید به مدیر ناموفق بود. مدیر باید یک بار به ربات /start بدهد.")
+    sent_to = []
+    for admin_id in ADMIN_IDS:
+        try:
+            bot.send_photo(admin_id, message.photo[-1].file_id, caption=caption, reply_markup=kb)
+            sent_to.append(admin_id)
+        except ApiTelegramException as exc:
+            log.exception("Could not forward receipt to admin %s: %s", admin_id, exc)
+
+    if sent_to:
+        bot.reply_to(message, "✅ رسید برای مدیر ارسال شد. بعد از بررسی دستی نتیجه اعلام می‌شود.")
+    else:
+        bot.reply_to(message, "ارسال رسید به مدیران ناموفق بود. هر دو مدیر باید یک بار به ربات /start بدهند.")
 
 
 @bot.callback_query_handler(func=lambda call: True)
@@ -862,7 +877,7 @@ def global_callback_access_guard(call):
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("receipt:"))
 def receipt_callback(call):
-    if call.from_user.id != ADMIN_ID or ADMIN_ID == 0:
+    if not is_admin(call.from_user.id):
         bot.answer_callback_query(call.id, "این دکمه فقط برای مدیر است.", show_alert=True); return
     try:
         _, action, raw_id = call.data.split(":"); rid=int(raw_id)
@@ -875,7 +890,7 @@ def receipt_callback(call):
         if action=="ok":
             conn.execute("UPDATE receipts SET status='awaiting_admin_amount' WHERE id=?",(rid,)); conn.commit()
             bot.answer_callback_query(call.id,"مبلغ واقعی را برای ربات بفرست.")
-            bot.send_message(ADMIN_ID, f"💰 مبلغ واقعی رسید #{rid} را به تومان بفرست.\nفرمت: <code>/confirmreceipt {rid} مبلغ</code>\nمثال: <code>/confirmreceipt {rid} 500000</code>")
+            bot.send_message(call.from_user.id, f"💰 مبلغ واقعی رسید #{rid} را به تومان بفرست.\nفرمت: <code>/confirmreceipt {rid} مبلغ</code>\nمثال: <code>/confirmreceipt {rid} 500000</code>")
             return
         elif action=="no":
             conn.execute("UPDATE receipts SET status='rejected',reviewed_at=? WHERE id=?",(time.time(),rid)); conn.commit()
@@ -2741,7 +2756,7 @@ def show_collectible_shop(chat_id,uid,kind):
 
 
 def set_hunt_group(message):
-    if message.from_user.id!=ADMIN_ID: return
+    if not is_admin(message.from_user.id): return
     with closing(db()) as conn:
         conn.execute("INSERT INTO app_settings(key,value) VALUES('hunt_chat',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",(str(message.chat.id),)); conn.commit()
     bot.reply_to(message,"✅ این گروه برای شکار ۱۲ ساعته تنظیم شد. ربات باید اجازه ارسال پیام داشته باشد.")
@@ -2774,7 +2789,7 @@ def set_hunt_group_command(message): set_hunt_group(message)
 
 @bot.message_handler(commands=["confirmreceipt"])
 def confirm_receipt_command(message):
-    if message.from_user.id!=ADMIN_ID or ADMIN_ID==0: return
+    if not is_admin(message.from_user.id): return
     parts=message.text.split()
     if len(parts)!=3 or not parts[1].isdigit() or not parts[2].isdigit():
         bot.reply_to(message,"فرمت: <code>/confirmreceipt شماره_رسید مبلغ_واقعی_تومان</code>"); return
