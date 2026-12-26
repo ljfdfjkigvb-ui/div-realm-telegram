@@ -83,6 +83,23 @@ for _legacy_name, _legacy_damage in {
 }.items():
     WEAPONS.setdefault(_legacy_name, {"price": 0, "currency": "souls", "damage": _legacy_damage, "emoji": "⚔️", "ammo": 0, "ammo_price": 0, "image": "weapons/dagger.jpg", "description": "تجهیز قدیمی بازیکن."})
 
+ARMOR_TYPES = {
+    "light": {"name": "زره سبک", "reduction": 3, "price": 30000, "currency": "souls"},
+    "war": {"name": "زره جنگی", "reduction": 5, "price": 70000, "currency": "souls"},
+    "heavy": {"name": "زره سنگین", "reduction": 7, "price": 150000, "currency": "souls"},
+    "dragon": {"name": "زره اژدهایی", "reduction": 10, "price": 1000, "currency": "gems"},
+    "demon_king": {"name": "زره پادشاه دیوان", "reduction": 12, "price": 2000, "currency": "gems"},
+}
+
+def armor_reduction(armor_name):
+    if armor_name == "خرقه کهنه":
+        return 0
+    for armor in ARMOR_TYPES.values():
+        if armor["name"] == armor_name:
+            return armor["reduction"]
+    return 0
+
+
 SKIN_WEAPONS = [
     "تفنگ شکاری", "تفنگ جنگی", "تفنگ سنگین", "تفنگ اژدها", "تفنگ پادشاه دیو"
 ]
@@ -1304,6 +1321,7 @@ def send_shop_hub(chat_id, user_id):
         types.InlineKeyboardButton("🌾 زمین و محصولات", callback_data="section:farm"),
         types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health")
     )
+    kb.add(types.InlineKeyboardButton("🛡 زره‌ها", callback_data="section:armor"))
     kb.add(
         types.InlineKeyboardButton("🎨 اسکین تفنگ‌ها", callback_data="skin:menu")
     )
@@ -1476,7 +1494,10 @@ def handle_attack(message):
     for troop in troop_rows:
         troop_spec = SOLDIER_TYPES.get(troop['soldier_type'], SOLDIER_TYPES['infantry'])
         soldier_damage += random.randint(*troop_spec['damage'])
-    damage = weapon_damage + soldier_damage
+    raw_damage = weapon_damage + soldier_damage
+    armor_name = str(t["armor"] or "خرقه کهنه")
+    reduction = armor_reduction(armor_name)
+    damage = max(1, round(raw_damage * (100 - reduction) / 100))
     reward = damage * SOULS_PER_DAMAGE
     loot = min(max(1, damage // 5), int(t["souls"]))
     new_hp = max(0, int(t["hp"]) - damage)
@@ -2138,6 +2159,7 @@ SECTION_INFO = {
     "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
     "soldiers": ("soldiers/demon_lord.jpg", "🪖 <b>پادگان سربازها</b>\nسربازهای عادی با روح و سرباز افسانه‌ای با جم خریداری می‌شود."),
     "health": ("battle.jpg", "❤️ <b>ارتقای سلامتی</b>\nحداکثر جان را تا ۴۰۰ افزایش بده؛ مراحل اول با روح و مراحل بالاتر با جم."),
+    "armor": ("warehouse.jpg", "🛡 <b>بازار زره‌ها</b>\nزره مناسب انتخاب کن تا آسیب حمله دشمن کاهش پیدا کند."),
 }
 
 
@@ -2149,6 +2171,13 @@ def section_keyboard(section, user_id=None):
                 currency = "جم" if info.get("currency") == "gems" else "روح"
                 kb.add(types.InlineKeyboardButton(f"🔍 {info['emoji']} {weapon} | {fmt_num(info['price'])} {currency}", callback_data="weapon:view:" + weapon))
         kb.add(types.InlineKeyboardButton("🎯 خرید ۲۰ فشنگ", callback_data="ammo:buy:20"))
+    elif section == "armor":
+        for key, armor in ARMOR_TYPES.items():
+            currency = "جم" if armor["currency"] == "gems" else "روح"
+            kb.add(types.InlineKeyboardButton(
+                f"🛡 {armor['name']} | {armor['reduction']}٪ کاهش آسیب | {fmt_num(armor['price'])} {currency}",
+                callback_data="armor:buy:" + key
+            ))
     elif section == "inventory":
         kb.add(types.InlineKeyboardButton("⚔️ فروشگاه سلاح", callback_data="section:shop"), types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🍖 تصویر آذوقه", callback_data="food:view"))
@@ -2190,6 +2219,9 @@ def send_section(chat_id, section, user_id=None):
             caption += f"\n\n🧱 زمین‌های تو: <b>{row['land_plots']}</b> | زمین‌های کاشته‌شده: <b>{len(crops)}</b>\n🍖 غذای انبار: <b>{row['food']}</b>"
             if crops:
                 caption += "\n" + "\n".join(f"• {CROPS[c['crop_type']]['name']}: {'آماده برداشت' if c['ready_at'] <= time.time() else 'در حال رشد'}" for c in crops)
+        elif section == "armor":
+            current = row["armor"] or "خرقه کهنه"
+            caption += f"\n\n🛡 زره فعال: <b>{escape(current)}</b>\n📉 کاهش آسیب: <b>{armor_reduction(current)}٪</b>\n\nبا خرید زره جدید، زره قبلی جایگزین می‌شود."
         elif section == "health":
             caption += f"\n\n❤️ جان فعلی: <b>{row['hp']}/{row['max_hp']}</b>"
             nxt = HEALTH_UPGRADES.get(int(row['max_hp']))
@@ -3266,7 +3298,44 @@ def show_animal_home(chat_id, uid):
     sent = ui_send_text(chat_id, body, reply_markup=kb)
     register_ui_owner(chat_id, sent.message_id, uid)
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:")))
+def buy_armor(call, key, uid):
+    spec = ARMOR_TYPES.get(key)
+    if not spec:
+        bot.answer_callback_query(call.id, "زره نامعتبر است.", show_alert=True)
+        return
+    field = spec["currency"]
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT souls, gems, armor FROM players WHERE user_id=?", (uid,)
+        ).fetchone()
+        if row is None:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "بازیکن پیدا نشد.", show_alert=True)
+            return
+        if (row["armor"] or "خرقه کهنه") == spec["name"]:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "این زره همین حالا فعال است.", show_alert=True)
+            return
+        if int(row[field]) < spec["price"]:
+            conn.rollback()
+            currency = "جم" if field == "gems" else "روح"
+            bot.answer_callback_query(
+                call.id, f"برای خرید {fmt_num(spec['price'])} {currency} لازم داری.",
+                show_alert=True
+            )
+            return
+        conn.execute(
+            f"UPDATE players SET {field}={field}-?, armor=? WHERE user_id=?",
+            (spec["price"], spec["name"], uid)
+        )
+        conn.commit()
+    bot.answer_callback_query(call.id, f"{spec['name']} فعال شد.")
+    nav_save(call.message.chat.id, uid, "section:armor", push=False)
+    send_section(call.message.chat.id, "armor", uid)
+
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:", "armor:")))
 @in_place_ui_callback
 def expansion_callback(call):
     data = call.data.split(":")
@@ -3701,6 +3770,9 @@ def expansion_callback(call):
 
     if data[0] == "skin":
         skin_callback(call, data, uid)
+        return
+    if data[0] == "armor" and len(data) == 3 and data[1] == "buy":
+        buy_armor(call, data[2], uid)
         return
     if data[0] == "section":
         bot.answer_callback_query(call.id)
