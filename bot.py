@@ -1409,13 +1409,17 @@ def main_menu_callback(call):
     elif action == "leaderboard":
         with closing(db()) as conn:
             rows = conn.execute(
-                "SELECT first_name, username, level, xp, wins FROM players "
+                "SELECT first_name, username, user_id, level, xp, wins FROM players "
                 "ORDER BY level DESC, xp DESC, wins DESC LIMIT 10"
             ).fetchall()
         lines = ["🏆 <b>ده جنگجوی برتر</b>", "━━━━━━━━━━━━━━━━━━"]
         for i, row in enumerate(rows, 1):
-            name = row["first_name"] or "بازیکن"
-            lines.append(f"{i}. <b>{name}</b> — سطح {row['level']} | پیروزی {row['wins']}")
+            name = escape(row["first_name"] or "بازیکن")
+            profile_link = f"tg://user?id={int(row['user_id'])}"
+            lines.append(
+                f'{i}. <a href="{profile_link}"><b>{name}</b></a> — '
+                f'سطح {row["level"]} | پیروزی {row["wins"]}'
+            )
         if not rows:
             lines.append("هنوز بازیکنی ثبت نشده است.")
         ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
