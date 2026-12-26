@@ -600,6 +600,8 @@ def nav_render(chat_id, user, page):
         show_crop_detail(chat_id, user.id, page.split(":", 2)[2])
     elif page.startswith("soldier:detail:"):
         show_soldier_detail(chat_id, user.id, page.split(":", 2)[2])
+    elif page == "soldier:manage":
+        show_soldier_manage(chat_id, user.id)
     elif page == "land:detail":
         show_land_detail(chat_id, user.id)
     elif page == "food:detail":
@@ -2193,6 +2195,8 @@ def section_keyboard(section, user_id=None):
         for key, soldier in SOLDIER_TYPES.items():
             cur = "جم" if soldier["currency"] == "gems" else "روح"
             kb.add(types.InlineKeyboardButton(f"🪖 {soldier['name']} — {fmt_num(soldier['price'])} {cur}", callback_data="soldier:view:" + key))
+        kb.add(types.InlineKeyboardButton("🗑 مدیریت و حذف سربازها", callback_data="soldier:manage"))
+        kb.add(types.InlineKeyboardButton("🍖 غذا دادن به سربازها", callback_data="food:view"))
     elif section == "health":
         kb.add(types.InlineKeyboardButton("❤️ خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
@@ -2464,36 +2468,184 @@ def show_land_detail(chat_id, uid):
     )
 
 
+def show_soldier_manage(chat_id, uid):
+    with closing(db()) as conn:
+        units = conn.execute(
+            "SELECT id,soldier_type FROM soldier_units WHERE user_id=? ORDER BY id",
+            (uid,)
+        ).fetchall()
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    if not units:
+        caption = "🪖 <b>مدیریت سربازها</b>\\nهنوز سربازی نداری."
+    else:
+        caption = f"🪖 <b>مدیریت سربازها</b>\\nتعداد: {len(units)} از ۵\\nبرای حذف، سرباز موردنظر را انتخاب کن:"
+        for unit in units:
+            spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
+            kb.add(types.InlineKeyboardButton(
+                "🗑 حذف " + spec["name"] + f" | کد {unit['id']}",
+                callback_data=f"soldier:delask:{unit['id']}"
+            ))
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پادگان", callback_data="section:soldiers"))
+    send_asset_card(chat_id, "soldiers/demon_lord.jpg", caption, kb, uid)
+
+
 def show_food_detail(chat_id, uid):
-    kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton(
-        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
-    ))
-    send_asset_card(
-        chat_id, "food/food_pack.jpg",
+    now = time.time()
+    with closing(db()) as conn:
+        player = conn.execute("SELECT food FROM players WHERE user_id=?", (uid,)).fetchone()
+        units = conn.execute(
+            "SELECT id,soldier_type,last_fed,hungry_since FROM soldier_units WHERE user_id=? ORDER BY id",
+            (uid,)
+        ).fetchall()
+    food = int(player["food"]) if player else 0
+    due = []
+    total = 0
+    lines = []
+    for unit in units:
+        spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
+        needs_food = bool(unit["hungry_since"]) or now - float(unit["last_fed"]) >= 43200
+        if needs_food:
+            due.append(unit["id"])
+            total += int(spec["food"])
+            lines.append(f"• {spec['name']}: {spec['food']} غذا")
+    kb = types.InlineKeyboardMarkup(row_width=1)
+    if due:
+        kb.add(types.InlineKeyboardButton(
+            f"🍖 غذا دادن به سربازهای نیازمند ({total} غذا)",
+            callback_data="food:feedall"
+        ))
+        for unit in units:
+            if unit["id"] in due:
+                spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
+                kb.add(types.InlineKeyboardButton(
+                    f"🍖 غذا دادن به {spec['name']} ({spec['food']})",
+                    callback_data=f"food:feed:{unit['id']}"
+                ))
+    else:
+        lines.append("همهٔ سربازها فعلاً سیر هستند.")
+    caption = (
         "🍖 <b>آذوقه سربازها</b>\\n"
-        "هر سرباز هر ۱۲ ساعت سهم غذای خود را مصرف می‌کند. "
-        "اگر ۴۸ ساعت غذا نرسد، فرار می‌کند.",
-        kb, uid
+        f"غذای انبار: <b>{food}</b>\\n"
+        "هر سرباز هر ۱۲ ساعت غذا می‌خواهد و پس از ۴۸ ساعت بی‌غذایی فرار می‌کند.\\n\\n"
+        + "\\n".join(lines)
     )
+    kb.add(types.InlineKeyboardButton("🔙 بازگشت به پادگان", callback_data="section:soldiers"))
+    send_asset_card(chat_id, "food/food_pack.jpg", caption, kb, uid)
+
+
+def feed_soldiers(uid, chat_id, callback, unit_id=None):
+    now = time.time()
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if unit_id is None:
+            units = conn.execute(
+                "SELECT id,soldier_type,last_fed,hungry_since FROM soldier_units WHERE user_id=? ORDER BY id",
+                (uid,)
+            ).fetchall()
+        else:
+            units = conn.execute(
+                "SELECT id,soldier_type,last_fed,hungry_since FROM soldier_units WHERE user_id=? AND id=?",
+                (uid, unit_id)
+            ).fetchall()
+        due = []
+        cost = 0
+        for unit in units:
+            if unit["hungry_since"] or now - float(unit["last_fed"]) >= 43200:
+                spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
+                due.append(unit["id"])
+                cost += int(spec["food"])
+        player = conn.execute("SELECT food FROM players WHERE user_id=?", (uid,)).fetchone()
+        available = int(player["food"]) if player else 0
+        if not due:
+            conn.rollback()
+            bot.answer_callback_query(callback.id, "این سربازها فعلاً به غذا نیاز ندارند.", show_alert=True)
+            show_food_detail(chat_id, uid)
+            return
+        if available < cost:
+            conn.rollback()
+            bot.answer_callback_query(
+                callback.id, f"غذای کافی نداری؛ {cost} غذا لازم است و {available} داری.",
+                show_alert=True
+            )
+            show_food_detail(chat_id, uid)
+            return
+        conn.execute("UPDATE players SET food=food-? WHERE user_id=?", (cost, uid))
+        conn.executemany(
+            "UPDATE soldier_units SET last_fed=?,hungry_since=0 WHERE id=? AND user_id=?",
+            [(now, soldier_id, uid) for soldier_id in due]
+        )
+        conn.commit()
+    bot.answer_callback_query(callback.id, f"به {len(due)} سرباز غذا داده شد؛ {cost} غذا مصرف شد.")
+    show_food_detail(chat_id, uid)
+
+
+def delete_soldier(uid, soldier_id, chat_id, callback):
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        cur = conn.execute(
+            "DELETE FROM soldier_units WHERE id=? AND user_id=?",
+            (soldier_id, uid)
+        )
+        if cur.rowcount:
+            conn.execute(
+                "UPDATE players SET soldiers=(SELECT COUNT(*) FROM soldier_units WHERE user_id=?) WHERE user_id=?",
+                (uid, uid)
+            )
+        conn.commit()
+    if cur.rowcount:
+        bot.answer_callback_query(callback.id, "سرباز حذف شد.")
+    else:
+        bot.answer_callback_query(callback.id, "این سرباز پیدا نشد.", show_alert=True)
+    show_soldier_manage(chat_id, uid)
 
 
 def buy_soldier(user_id, soldier_key, chat_id, callback=None):
     spec = SOLDIER_TYPES.get(soldier_key)
-    if not spec: return
-    field = "gems" if spec['currency'] == 'gems' else 'souls'
+    if not spec:
+        return
+    field = "gems" if spec["currency"] == "gems" else "souls"
     with closing(db()) as conn:
-        row = conn.execute(f"SELECT {field} FROM players WHERE user_id=?", (user_id,)).fetchone()
-        if int(row[field]) < spec['price']:
-            if callback: bot.answer_callback_query(callback.id, f"برای خرید {fmt_num(spec['price'])} {'جم' if field=='gems' else 'روح'} لازم داری.", show_alert=True)
-            else: bot.send_message(chat_id, "موجودی کافی نیست.")
+        conn.execute("BEGIN IMMEDIATE")
+        count = conn.execute(
+            "SELECT COUNT(*) FROM soldier_units WHERE user_id=?", (user_id,)
+        ).fetchone()[0]
+        if count >= 5:
+            conn.rollback()
+            if callback:
+                bot.answer_callback_query(callback.id, "حداکثر ۵ سرباز می‌توانی داشته باشی؛ ابتدا یکی را حذف کن.", show_alert=True)
+            else:
+                bot.send_message(chat_id, "حداکثر ۵ سرباز می‌توانی داشته باشی؛ ابتدا یکی را حذف کن.")
+            return
+        row = conn.execute(
+            f"SELECT {field} FROM players WHERE user_id=?", (user_id,)
+        ).fetchone()
+        if not row or int(row[field]) < spec["price"]:
+            conn.rollback()
+            if callback:
+                bot.answer_callback_query(
+                    callback.id,
+                    f"برای خرید {fmt_num(spec['price'])} {'جم' if field == 'gems' else 'روح'} لازم داری.",
+                    show_alert=True
+                )
+            else:
+                bot.send_message(chat_id, "موجودی کافی نیست.")
             return
         now = time.time()
-        conn.execute(f"UPDATE players SET {field}={field}-? WHERE user_id=?", (spec['price'],user_id))
-        conn.execute("INSERT INTO soldier_units(user_id,soldier_type,recruited_at,last_fed,hungry_since) VALUES(?,?,?,?,0)", (user_id,soldier_key,now,now))
-        conn.execute("UPDATE players SET soldiers=(SELECT COUNT(*) FROM soldier_units WHERE user_id=?) WHERE user_id=?", (user_id,user_id))
+        conn.execute(
+            f"UPDATE players SET {field}={field}-? WHERE user_id=?",
+            (spec["price"], user_id)
+        )
+        conn.execute(
+            "INSERT INTO soldier_units(user_id,soldier_type,recruited_at,last_fed,hungry_since) VALUES(?,?,?,?,0)",
+            (user_id, soldier_key, now, now)
+        )
+        conn.execute(
+            "UPDATE players SET soldiers=(SELECT COUNT(*) FROM soldier_units WHERE user_id=?) WHERE user_id=?",
+            (user_id, user_id)
+        )
         conn.commit()
-    if callback: bot.answer_callback_query(callback.id, "سرباز استخدام شد!")
+    if callback:
+        bot.answer_callback_query(callback.id, "سرباز استخدام شد!")
     nav_save(chat_id, user_id, "section:soldiers", push=False)
     send_section(chat_id, "soldiers", user_id)
 
@@ -3834,6 +3986,36 @@ def expansion_callback(call):
         if data[1] == "buy":
             buy_soldier(uid, key, call.message.chat.id, call)
             return
+        if data[1] == "manage":
+            bot.answer_callback_query(call.id)
+            nav_save(call.message.chat.id, uid, "soldier:manage")
+            show_soldier_manage(call.message.chat.id, uid)
+            return
+        if data[1] == "delask" and len(data) > 2:
+            soldier_id = int(data[2])
+            with closing(db()) as conn:
+                unit = conn.execute(
+                    "SELECT soldier_type FROM soldier_units WHERE id=? AND user_id=?",
+                    (soldier_id, uid)
+                ).fetchone()
+            if not unit:
+                bot.answer_callback_query(call.id, "سرباز پیدا نشد.", show_alert=True)
+                show_soldier_manage(call.message.chat.id, uid)
+                return
+            spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
+            kb = types.InlineKeyboardMarkup()
+            kb.add(types.InlineKeyboardButton("بله، حذف شود", callback_data=f"soldier:delete:{soldier_id}"))
+            kb.add(types.InlineKeyboardButton("انصراف", callback_data="soldier:manage"))
+            bot.answer_callback_query(call.id)
+            send_asset_card(
+                call.message.chat.id, "soldiers/demon_lord.jpg",
+                f"⚠️ مطمئنی سرباز «{spec['name']}» حذف شود؟ این کار قابل بازگشت نیست.",
+                kb, uid
+            )
+            return
+        if data[1] == "delete" and len(data) > 2:
+            delete_soldier(uid, int(data[2]), call.message.chat.id, call)
+            return
         if key not in SOLDIER_TYPES:
             bot.answer_callback_query(call.id, "نوع سرباز نامعتبر است.", show_alert=True)
             return
@@ -3876,6 +4058,12 @@ def expansion_callback(call):
         show_land_detail(call.message.chat.id, uid)
         return
     if data[0] == "food":
+        if data[1] == "feedall":
+            feed_soldiers(uid, call.message.chat.id, call)
+            return
+        if data[1] == "feed" and len(data) > 2:
+            feed_soldiers(uid, call.message.chat.id, call, int(data[2]))
+            return
         bot.answer_callback_query(call.id)
         nav_save(call.message.chat.id, uid, "food:detail")
         show_food_detail(call.message.chat.id, uid)
