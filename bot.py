@@ -157,6 +157,66 @@ SHADOW_ITEMS = {
 }
 
 
+
+# Div Realm animal system configuration
+ANIMAL_MAX_LEVEL = 40
+ANIMAL_DEFENSE_PER_LEVEL = 2
+ANIMAL_MISSION_TYPES = {
+    "easy": ("آسان", 0.10, 3600),
+    "medium": ("متوسط", 0.20, 10800),
+    "hard": ("سخت", 0.30, 21600),
+    "legendary": ("افسانه‌ای", 0.05, 43200),
+}
+ANIMAL_DATA = {
+    "fox": ("روباه", 15, 3, 4, 500, 3),
+    "wolf": ("گرگ", 20, 4, 5, 700, 4),
+    "lion": ("شیر", 50, 8, 12, 2000, 8),
+    "tiger": ("ببر", 45, 7, 10, 1800, 7),
+    "bear": ("خرس", 40, 7, 15, 1500, 6),
+    "crocodile": ("تمساح", 35, 6, 13, 1200, 6),
+    "cobra": ("مار کبرا", 30, 5, 8, 900, 5),
+    "shark": ("کوسه", 55, 9, 10, 2500, 9),
+    "octopus": ("اختاپوس", 45, 6, 15, 1200, 5),
+    "falcon": ("شاهین", 25, 4, 8, 700, 3),
+    "eagle": ("عقاب", 40, 7, 12, 1800, 6),
+    "phoenix": ("ققنوس", 80, 12, 20, 5000, 12),
+}
+ANIMAL_THEFT_PERCENT = {
+    key: data[5] for key, data in ANIMAL_DATA.items()
+}
+ANIMAL_ATTACKS_PER_CYCLE = 2
+ANIMAL_COOLDOWN_SECONDS = 1800
+
+
+def animal_upgrade_cost(species, current_level):
+    if species not in ANIMAL_DATA:
+        raise ValueError("حیوان نامعتبر است.")
+    if current_level < 1 or current_level >= ANIMAL_MAX_LEVEL:
+        raise ValueError("سطح حیوان قابل ارتقا نیست.")
+    base_cost = ANIMAL_DATA[species][4]
+    return base_cost * (2 ** (current_level - 1))
+
+
+def animal_defense(species, level):
+    if species not in ANIMAL_DATA:
+        raise ValueError("حیوان نامعتبر است.")
+    if not 1 <= level <= ANIMAL_MAX_LEVEL:
+        raise ValueError("سطح حیوان نامعتبر است.")
+    base_defense = ANIMAL_DATA[species][3]
+    return base_defense + (level - 1) * ANIMAL_DEFENSE_PER_LEVEL
+
+
+def animal_damage(species):
+    if species not in ANIMAL_DATA:
+        raise ValueError("حیوان نامعتبر است.")
+    return ANIMAL_DATA[species][2]
+
+
+def animal_theft_percent(species):
+    if species not in ANIMAL_THEFT_PERCENT:
+        raise ValueError("حیوان نامعتبر است.")
+    return ANIMAL_THEFT_PERCENT[species]
+
 if not BOT_TOKEN:
     raise RuntimeError("BOT_TOKEN تنظیم نشده است. متغیر محیطی BOT_TOKEN را تنظیم کنید.")
 
@@ -396,6 +456,58 @@ def init_db():
                 created_at REAL NOT NULL
             )
         """)
+
+        # Animal system: separate tables; never modify existing player balances or records.
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS player_animals (
+                user_id INTEGER PRIMARY KEY,
+                species TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 1,
+                acquired_at REAL NOT NULL
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS animal_missions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                user_id INTEGER NOT NULL,
+                difficulty TEXT NOT NULL,
+                started_at REAL NOT NULL,
+                completes_at REAL NOT NULL,
+                status TEXT NOT NULL DEFAULT 'running',
+                reward_species TEXT DEFAULT '',
+                result_text TEXT DEFAULT '',
+                resolved_at REAL DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_animal_active_mission
+            ON animal_missions(user_id)
+            WHERE status IN ('running', 'awaiting_replace')
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS animal_attack_phrases (
+                user_id INTEGER PRIMARY KEY,
+                active_phrase TEXT UNIQUE,
+                pending_phrase TEXT,
+                updated_at REAL DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS animal_combat_state (
+                user_id INTEGER PRIMARY KEY,
+                attacks_left INTEGER NOT NULL DEFAULT 2,
+                cooldown_until REAL NOT NULL DEFAULT 0
+            )
+        """)
+        mission_columns = {
+            row["name"]
+            for row in conn.execute("PRAGMA table_info(animal_missions)").fetchall()
+        }
+        if "notified_at" not in mission_columns:
+            conn.execute(
+                "ALTER TABLE animal_missions ADD COLUMN notified_at REAL NOT NULL DEFAULT 0"
+            )
+
         conn.commit()
 
 
@@ -475,6 +587,12 @@ def nav_render(chat_id, user, page):
         show_land_detail(chat_id, user.id)
     elif page == "food:detail":
         show_food_detail(chat_id, user.id)
+    elif page == "animal:home":
+        show_animal_home(chat_id, user.id)
+    elif page == "animal:missions":
+        show_animal_missions(chat_id, user.id)
+    elif page == "animal:defense":
+        show_animal_defense(chat_id, user.id)
     else:
         send_profile(chat_id, user)
 
@@ -608,6 +726,7 @@ def main_keyboard(chat_type="private"):
                types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🌾 زمین کشاورزی", callback_data="section:farm"))
         kb.add(types.InlineKeyboardButton("🎨 اسکین اسلحه", callback_data="skin:menu"))
+        kb.add(types.InlineKeyboardButton("👹 دیو حیوان من", callback_data="animal:home"))
         kb.add(types.InlineKeyboardButton("🎁 دعوت دوستان", callback_data="menu:invite"))
     else:
         kb.add(types.InlineKeyboardButton("🏆 رتبه‌بندی", callback_data="menu:leaderboard"),
@@ -1399,6 +1518,200 @@ def handle_attack(message):
     bot.reply_to(message, text)
 
 
+
+def handle_animal_attack(message):
+    if message.chat.type not in ("group", "supergroup"):
+        return
+
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        bot.reply_to(message, "برای حملهٔ حیوان باید روی پیام بازیکن موردنظر ریپلای کنی.")
+        return
+
+    attacker = message.from_user
+    target = message.reply_to_message.from_user
+
+    if attacker.is_bot or target.is_bot:
+        bot.reply_to(message, "ربات‌ها هدف حملهٔ حیوان نیستند.")
+        return
+    if attacker.id == target.id:
+        bot.reply_to(message, "نمی‌توانی حیوانت را به جان خودت بیندازی!")
+        return
+
+    try:
+        # Never create accounts during an animal attack.
+        with closing(db()) as conn:
+            a_exists = conn.execute(
+                "SELECT user_id FROM players WHERE user_id=?", (attacker.id,)
+            ).fetchone()
+            t_exists = conn.execute(
+                "SELECT user_id FROM players WHERE user_id=?", (target.id,)
+            ).fetchone()
+
+        if not a_exists:
+            bot.reply_to(message, "ابتدا باید در قلمرو دیو ثبت‌نام کنی.")
+            return
+        if not t_exists:
+            bot.reply_to(message, "این بازیکن هنوز در قلمرو دیو ثبت‌نام نکرده است.")
+            return
+
+        # Apply the game's normal automatic revival rules before combat.
+        a = refresh_player(attacker.id)
+        t = refresh_player(target.id)
+
+        with closing(db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now = time.time()
+
+            a = conn.execute(
+                "SELECT * FROM players WHERE user_id=?", (attacker.id,)
+            ).fetchone()
+            t = conn.execute(
+                "SELECT * FROM players WHERE user_id=?", (target.id,)
+            ).fetchone()
+
+            if not a or not t:
+                conn.rollback()
+                bot.reply_to(message, "اطلاعات یکی از بازیکنان پیدا نشد.")
+                return
+
+            phrase_row = conn.execute(
+                "SELECT active_phrase FROM animal_attack_phrases WHERE user_id=?",
+                (attacker.id,)
+            ).fetchone()
+
+            if not phrase_row or phrase_row["active_phrase"] != message.text.strip():
+                conn.rollback()
+                return
+
+            own_animal = conn.execute(
+                "SELECT species, level FROM player_animals WHERE user_id=?",
+                (attacker.id,)
+            ).fetchone()
+
+            if not own_animal or own_animal["species"] not in ANIMAL_DATA:
+                conn.rollback()
+                bot.reply_to(message, "برای حمله باید حیوان فعال داشته باشی.")
+                return
+
+            if a["hp"] <= 0 or a["death_time"]:
+                remaining = max(
+                    0, REVIVE_SECONDS - int(now - float(a["death_time"] or now))
+                )
+                conn.rollback()
+                bot.reply_to(message, f"💀 هنوز در دوران مرگ هستی؛ {remaining} ثانیه تا احیا.")
+                return
+
+            if t["hp"] <= 0 or t["death_time"]:
+                conn.rollback()
+                bot.reply_to(message, "💀 این بازیکن هنوز در دوران احیاست.")
+                return
+
+            defender_animal = conn.execute(
+                "SELECT species, level FROM player_animals WHERE user_id=?",
+                (target.id,)
+            ).fetchone()
+
+            base_damage = animal_damage(own_animal["species"])
+            theft_percent = animal_theft_percent(own_animal["species"])
+
+            defense_percent = 0
+            if defender_animal and defender_animal["species"] in ANIMAL_DATA:
+                defense_percent = animal_defense(
+                    defender_animal["species"], int(defender_animal["level"])
+                )
+
+            damage = max(
+                0, round(base_damage * (100 - defense_percent) / 100)
+            )
+            mitigated = base_damage - damage
+
+            wallet = max(0, int(t["souls"]))
+            loot = min(wallet, wallet * theft_percent // 100)
+
+            conn.execute(
+                "INSERT OR IGNORE INTO animal_combat_state "
+                "(user_id, attacks_left, cooldown_until) VALUES (?, 2, 0)",
+                (attacker.id,)
+            )
+            state = conn.execute(
+                "SELECT attacks_left, cooldown_until FROM animal_combat_state "
+                "WHERE user_id=?",
+                (attacker.id,)
+            ).fetchone()
+
+            cooldown_until = float(state["cooldown_until"] or 0)
+            attacks_left = int(state["attacks_left"])
+
+            if cooldown_until > now:
+                remaining = int(cooldown_until - now)
+                minutes, seconds = divmod(remaining, 60)
+                conn.rollback()
+                bot.reply_to(
+                    message,
+                    f"⏳ حیوانت خسته است؛ {minutes} دقیقه و {seconds} ثانیه تا حملهٔ بعدی."
+                )
+                return
+
+            if attacks_left <= 0:
+                attacks_left = ANIMAL_ATTACKS_PER_CYCLE
+
+            new_hp = max(0, int(t["hp"]) - damage)
+            death_time = now if new_hp <= 0 else 0
+
+            updated = conn.execute(
+                "UPDATE players SET hp=?, death_time=?, souls=souls-? "
+                "WHERE user_id=? AND souls>=?",
+                (new_hp, death_time, loot, target.id, loot)
+            )
+            if updated.rowcount != 1:
+                conn.rollback()
+                bot.reply_to(message, "نبرد انجام نشد؛ وضعیت کیف پول تغییر کرده است. دوباره تلاش کن.")
+                return
+
+            attacks_left -= 1
+            next_cooldown = 0
+            cooldown_text = ""
+
+            if attacks_left <= 0:
+                next_cooldown = now + ANIMAL_COOLDOWN_SECONDS
+                cooldown_text = "\n⏳ هر دو حمله مصرف شد؛ حیوانت ۳۰ دقیقه استراحت می‌کند."
+            else:
+                cooldown_text = f"\n🎯 حملهٔ باقی‌مانده در این نوبت: {attacks_left}"
+
+            conn.execute(
+                "UPDATE animal_combat_state SET attacks_left=?, cooldown_until=? "
+                "WHERE user_id=?",
+                (attacks_left, next_cooldown, attacker.id)
+            )
+            conn.commit()
+
+        animal_name = ANIMAL_DATA[own_animal["species"]][0]
+        report = (
+            "👹 <b>گزارش نبرد حیوانات قلمرو دیو</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"⚔️ مهاجم: <b>{safe_name(a)}</b>\n"
+            f"🐾 حیوان مهاجم: <b>{escape(animal_name)}</b>\n"
+            f"🎯 مدافع: <b>{safe_name(t)}</b>\n"
+            f"💥 قدرت ضربه: <b>{base_damage}</b>\n"
+            f"🛡 دفاع حیوان مدافع: <b>{defense_percent}٪</b>\n"
+            f"📉 کاهش آسیب: <b>{mitigated}</b>\n"
+            f"❤️ آسیب نهایی: <b>{damage}</b>\n"
+            f"❤️ جان باقی‌مانده: <b>{new_hp}/{t['max_hp']}</b>\n"
+            f"💰 سرقت از کیف پول: <b>{fmt_num(loot)} روح ({theft_percent}٪)</b>\n"
+            "━━━━━━━━━━━━━━━━━━"
+            f"{cooldown_text}"
+        )
+
+        if new_hp <= 0:
+            report += "\n💀 مدافع شکست خورد و وارد دوران احیا شد."
+
+        bot.reply_to(message, report)
+
+    except Exception:
+        log.exception("Animal group attack failed")
+        bot.reply_to(message, "⚠️ هنگام اجرای حملهٔ حیوان خطایی رخ داد؛ دوباره تلاش کن.")
+
+
 @bot.message_handler(func=lambda m: m.text is not None, content_types=["text"])
 def text_router(message):
     text = message.text.strip()
@@ -1428,6 +1741,125 @@ def text_router(message):
         confirm_receipt_command(message); return
     if message.chat.type == "private" and not channel_member(message.from_user.id):
         send_join_gate(message.chat.id); return
+
+    if message.chat.type == "private":
+        with closing(db()) as conn:
+            phrase_state = conn.execute(
+                "SELECT state FROM user_states WHERE user_id=?",
+                (message.from_user.id,)
+            ).fetchone()
+
+        if phrase_state and phrase_state["state"] == "animal_phrase_input":
+            if text == "/cancel":
+                with closing(db()) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    conn.execute(
+                        "UPDATE animal_attack_phrases "
+                        "SET pending_phrase=NULL, updated_at=? WHERE user_id=?",
+                        (time.time(), message.from_user.id)
+                    )
+                    conn.execute(
+                        "DELETE FROM user_states WHERE user_id=? AND state=?",
+                        (message.from_user.id, "animal_phrase_input")
+                    )
+                    conn.commit()
+                bot.reply_to(message, "تنظیم عبارت لغو شد؛ عبارت فعال قبلی حفظ شد.")
+                return
+
+            phrase = " ".join(text.split())
+            if (
+                not 3 <= len(phrase) <= 30
+                or not re.fullmatch(r"[\w ]+", phrase, flags=re.UNICODE)
+                or "_" in phrase
+            ):
+                bot.reply_to(
+                    message,
+                    "عبارت معتبر نیست. فقط حروف، عدد و فاصله؛ بین ۳ تا ۳۰ کاراکتر بفرست."
+                )
+                return
+
+            uid = message.from_user.id
+            with closing(db()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+
+                current = conn.execute(
+                    "SELECT active_phrase FROM animal_attack_phrases WHERE user_id=?",
+                    (uid,)
+                ).fetchone()
+
+                if current and current["active_phrase"] == phrase:
+                    conn.execute(
+                        "DELETE FROM user_states WHERE user_id=?",
+                        (uid,)
+                    )
+                    conn.commit()
+                    bot.reply_to(message, "این عبارت همین حالا هم عبارت فعال توست.")
+                    return
+
+                duplicate = conn.execute(
+                    "SELECT user_id FROM animal_attack_phrases "
+                    "WHERE user_id<>? AND "
+                    "(active_phrase=? OR pending_phrase=?) LIMIT 1",
+                    (uid, phrase, phrase)
+                ).fetchone()
+
+                if duplicate:
+                    conn.rollback()
+                    bot.reply_to(
+                        message,
+                        "این عبارت قبلاً انتخاب شده است؛ عبارت دیگری بفرست."
+                    )
+                    return
+
+                conn.execute(
+                    "INSERT INTO animal_attack_phrases "
+                    "(user_id, active_phrase, pending_phrase, updated_at) "
+                    "VALUES(?, NULL, ?, ?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET "
+                    "pending_phrase=excluded.pending_phrase, "
+                    "updated_at=excluded.updated_at",
+                    (uid, phrase, time.time())
+                )
+                conn.execute(
+                    "DELETE FROM user_states WHERE user_id=?",
+                    (uid,)
+                )
+                conn.commit()
+
+            kb = types.InlineKeyboardMarkup(row_width=2)
+            kb.row(
+                types.InlineKeyboardButton(
+                    "✅ تأیید و فعال‌سازی",
+                    callback_data="animal:phrase_confirm"
+                ),
+                types.InlineKeyboardButton(
+                    "❌ لغو",
+                    callback_data="animal:phrase_cancel"
+                )
+            )
+            bot.reply_to(
+                message,
+                "عبارت جدیدت آماده است:\\n"
+                f"<code>{escape(phrase)}</code>\\n\\n"
+                "با تأیید، این عبارت فعال و عبارت قبلی جایگزین می‌شود.",
+                reply_markup=kb
+            )
+            return
+
+    if (
+        message.chat.type in ("group", "supergroup")
+        and message.from_user
+    ):
+        with closing(db()) as conn:
+            active_phrase = conn.execute(
+                "SELECT active_phrase FROM animal_attack_phrases WHERE user_id=?",
+                (message.from_user.id,)
+            ).fetchone()
+
+        if active_phrase and active_phrase["active_phrase"] == text:
+            handle_animal_attack(message)
+            return
+
     if text.isdigit():
         with closing(db()) as conn:
             st=conn.execute("SELECT state,payload FROM user_states WHERE user_id=?",(message.from_user.id,)).fetchone()
@@ -2066,12 +2498,23 @@ def process_soldier_upkeep():
 
 
 def upkeep_loop():
+    last_soldier_upkeep = 0
+
     while True:
         try:
-            process_soldier_upkeep()
+            process_animal_missions()
         except Exception:
-            log.exception("Soldier food upkeep failed")
-        time.sleep(300)
+            log.exception("Animal mission upkeep failed")
+
+        now = time.time()
+        if now - last_soldier_upkeep >= 300:
+            try:
+                process_soldier_upkeep()
+            except Exception:
+                log.exception("Soldier food upkeep failed")
+            last_soldier_upkeep = now
+
+        time.sleep(60)
 
 def create_clan(message, name):
     if not name or len(name) > 24:
@@ -2431,12 +2874,831 @@ def skin_callback(call, data, uid):
     bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
 
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:")))
+def start_animal_mission(call, difficulty):
+    uid = call.from_user.id
+
+    if difficulty not in ANIMAL_MISSION_TYPES:
+        bot.answer_callback_query(
+            call.id, "نوع مأموریت نامعتبر است.", show_alert=True
+        )
+        return
+
+    label, chance, duration = ANIMAL_MISSION_TYPES[difficulty]
+    now = time.time()
+
+    try:
+        with closing(db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            player = conn.execute(
+                "SELECT level FROM players WHERE user_id=?", (uid,)
+            ).fetchone()
+
+            if not player:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id, "حساب بازیکن پیدا نشد.", show_alert=True
+                )
+                return
+
+            if difficulty == "legendary" and int(player["level"]) < 80:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id,
+                    "برای مأموریت افسانه‌ای باید حداقل سطح ۸۰ داشته باشی.",
+                    show_alert=True
+                )
+                return
+
+            active = conn.execute(
+                "SELECT id FROM animal_missions "
+                "WHERE user_id=? AND status IN ('running','ready','awaiting_replace') "
+                "LIMIT 1",
+                (uid,)
+            ).fetchone()
+
+            if active:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id,
+                    "هنوز مأموریت قبلی‌ات تعیین تکلیف نشده است.",
+                    show_alert=True
+                )
+                return
+
+            conn.execute(
+                "INSERT INTO animal_missions "
+                "(user_id,difficulty,started_at,completes_at,status) "
+                "VALUES(?,?,?,?, 'running')",
+                (uid, difficulty, now, now + duration)
+            )
+            conn.commit()
+
+    except sqlite3.IntegrityError:
+        bot.answer_callback_query(
+            call.id,
+            "یک مأموریت فعال داری؛ ابتدا نتیجه آن را مشخص کن.",
+            show_alert=True
+        )
+        return
+    except Exception:
+        log.exception("Starting animal mission failed")
+        bot.answer_callback_query(
+            call.id, "شروع مأموریت انجام نشد؛ دوباره تلاش کن.",
+            show_alert=True
+        )
+        return
+
+    bot.answer_callback_query(call.id, "مأموریت شروع شد!")
+    nav_save(call.message.chat.id, uid, "animal:home", push=False)
+    show_animal_home(call.message.chat.id, uid)
+
+
+
+def process_animal_missions():
+    now = time.time()
+
+    try:
+        with closing(db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+
+            due = conn.execute(
+                "SELECT id, user_id, difficulty FROM animal_missions "
+                "WHERE status='running' AND completes_at<=?",
+                (now,)
+            ).fetchall()
+
+            for mission in due:
+                uid = int(mission["user_id"])
+                difficulty = mission["difficulty"]
+                mission_info = ANIMAL_MISSION_TYPES.get(difficulty)
+
+                player = conn.execute(
+                    "SELECT level FROM players WHERE user_id=?", (uid,)
+                ).fetchone()
+
+                reward = ""
+                if mission_info and player:
+                    _, chance, _ = mission_info
+
+                    if random.random() < chance:
+                        if difficulty == "legendary":
+                            reward = "phoenix"
+                        else:
+                            eligible = [
+                                key for key, info in ANIMAL_DATA.items()
+                                if int(info[1]) <= int(player["level"])
+                                and key != "phoenix"
+                            ]
+                            if eligible:
+                                reward = random.choice(eligible)
+
+                if reward:
+                    owned = conn.execute(
+                        "SELECT 1 FROM player_animals WHERE user_id=?",
+                        (uid,)
+                    ).fetchone()
+
+                    if owned:
+                        status = "awaiting_replace"
+                        result = (
+                            "🎉 مأموریت موفق بود! حیوان جدید: "
+                            + ANIMAL_DATA[reward][0]
+                            + "؛ برای جایگزینی تصمیم بگیر."
+                        )
+                    else:
+                        status = "ready"
+                        result = (
+                            "🎉 مأموریت موفق بود! حیوان جدید: "
+                            + ANIMAL_DATA[reward][0]
+                            + "؛ آماده دریافت است."
+                        )
+                else:
+                    status = "ready"
+                    result = "🍃 مأموریت به پایان رسید، اما حیوانی پیدا نکردی."
+
+                conn.execute(
+                    "UPDATE animal_missions SET status=?, reward_species=?, "
+                    "result_text=?, resolved_at=0 WHERE id=? AND status='running'",
+                    (status, reward, result, mission["id"])
+                )
+
+            conn.commit()
+
+        # فقط ارسال موفق اعلان ثبت می‌شود؛ در صورت شکست، اجرای بعدی دوباره تلاش می‌کند.
+        with closing(db()) as conn:
+            pending = conn.execute(
+                "SELECT id, user_id, result_text FROM animal_missions "
+                "WHERE status IN ('ready','awaiting_replace') "
+                "AND notified_at=0 AND resolved_at=0"
+            ).fetchall()
+
+        for item in pending:
+            try:
+                bot.send_message(int(item["user_id"]), item["result_text"])
+            except Exception:
+                log.warning(
+                    "Could not send animal mission result to user %s; will retry",
+                    item["user_id"]
+                )
+                continue
+
+            with closing(db()) as conn:
+                conn.execute(
+                    "UPDATE animal_missions SET notified_at=? "
+                    "WHERE id=? AND notified_at=0 AND resolved_at=0",
+                    (time.time(), item["id"])
+                )
+                conn.commit()
+
+    except Exception:
+        log.exception("Animal mission processing failed")
+
+
+def show_animal_missions(chat_id, uid):
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    missions = [
+        ("easy", "🟢 آسان | ۱ ساعت | شانس ۱۰٪"),
+        ("medium", "🟡 متوسط | ۳ ساعت | شانس ۲۰٪"),
+        ("hard", "🔴 سخت | ۶ ساعت | شانس ۳۰٪"),
+        ("legendary", "✨ افسانه‌ای | ۱۲ ساعت | شانس ۵٪ ققنوس"),
+    ]
+    for key, label in missions:
+        kb.add(types.InlineKeyboardButton(
+            label, callback_data="animal:start:" + key
+        ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت", callback_data="animal:home"
+    ))
+
+    sent = ui_send_text(
+        chat_id,
+        "🧭 <b>مأموریت‌های حیوانات</b>\\n\\n"
+        "یک مأموریت انتخاب کن. پس از شروع، امکان لغو آن وجود ندارد "
+        "و زمان مأموریت حتی هنگام آفلاین بودن تو ادامه دارد.\\n\\n"
+        "⚠️ مأموریت افسانه‌ای فقط برای بازیکنان سطح ۸۰ به بالا است.",
+        reply_markup=kb
+    )
+    register_ui_owner(chat_id, sent.message_id, uid)
+
+
+def show_animal_defense(chat_id, uid):
+    with closing(db()) as conn:
+        animal = conn.execute(
+            "SELECT species, level FROM player_animals WHERE user_id=?",
+            (uid,)
+        ).fetchone()
+
+    kb = types.InlineKeyboardMarkup()
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به حیوان من", callback_data="animal:home"
+    ))
+
+    if not animal or animal["species"] not in ANIMAL_DATA:
+        body = (
+            "🛡️ <b>وضعیت دفاع حیوان</b>\\n\\n"
+            "هنوز حیوانی نداری. ابتدا از بخش مأموریت‌ها حیوان به‌دست بیاور."
+        )
+    else:
+        species = animal["species"]
+        level = int(animal["level"])
+        info = ANIMAL_DATA[species]
+        base_defense = int(info[3])
+        upgrade_bonus = (level - 1) * ANIMAL_DEFENSE_PER_LEVEL
+        total_defense = animal_defense(species, level)
+
+        body = (
+            "🛡️ <b>وضعیت دفاع حیوان</b>\\n\\n"
+            f"🐾 حیوان: <b>{escape(info[0])}</b>\\n"
+            f"⭐ سطح: <b>{level}/{ANIMAL_MAX_LEVEL}</b>\\n"
+            f"🛡️ دفاع پایه: <b>{base_defense}%</b>\\n"
+            f"⬆️ افزایش ارتقاها: <b>+{upgrade_bonus}%</b>\\n"
+            f"🔰 دفاع نهایی: <b>{total_defense}%</b>\\n\\n"
+            "این مقدار از آسیب حملهٔ دریافتی کم می‌کند؛ حیوان مدافع ضدحمله نمی‌زند."
+        )
+
+    sent = ui_send_text(chat_id, body, reply_markup=kb)
+    register_ui_owner(chat_id, sent.message_id, uid)
+
+
+def show_animal_home(chat_id, uid):
+    with closing(db()) as conn:
+        animal = conn.execute(
+            "SELECT species, level FROM player_animals WHERE user_id=?",
+            (uid,)
+        ).fetchone()
+        mission = conn.execute(
+            "SELECT id, difficulty, completes_at, status, reward_species, result_text "
+            "FROM animal_missions WHERE user_id=? "
+            "AND status IN ('running', 'ready', 'awaiting_replace') "
+            "ORDER BY id DESC LIMIT 1",
+            (uid,)
+        ).fetchone()
+        combat = conn.execute(
+            "SELECT attacks_left, cooldown_until FROM animal_combat_state "
+            "WHERE user_id=?",
+            (uid,)
+        ).fetchone()
+        phrase = conn.execute(
+            "SELECT active_phrase FROM animal_attack_phrases WHERE user_id=?",
+            (uid,)
+        ).fetchone()
+
+    kb = types.InlineKeyboardMarkup(row_width=2)
+
+    if animal and animal["species"] in ANIMAL_DATA:
+        species = animal["species"]
+        level = int(animal["level"])
+        info = ANIMAL_DATA[species]
+        defense = animal_defense(species, level)
+        damage = animal_damage(species)
+
+        body = (
+            "👹 <b>دیو حیوان من</b>\n\n"
+            f"🐾 حیوان: <b>{escape(info[0])}</b>\n"
+            f"⭐ سطح: <b>{level}/{ANIMAL_MAX_LEVEL}</b>\n"
+            f"⚔️ قدرت حمله: <b>{damage}</b>\n"
+            f"🛡️ قدرت دفاع: <b>{defense}%</b>\n"
+        )
+        if level < ANIMAL_MAX_LEVEL:
+            cost = animal_upgrade_cost(species, level)
+            body += f"\n⬆️ هزینه ارتقای بعدی: <b>{fmt_num(cost)} روح</b>\n"
+    else:
+        body = (
+            "👹 <b>دیو حیوان من</b>\n\n"
+            "هنوز حیوانی نداری.\n"
+            "برای به‌دست‌آوردن حیوان، مأموریت انجام بده."
+        )
+
+    if animal and animal["species"] in ANIMAL_DATA:
+        now = time.time()
+        attacks_left = int(combat["attacks_left"]) if combat else 2
+        cooldown_until = float(combat["cooldown_until"] or 0) if combat else 0
+
+        if cooldown_until > now:
+            remaining = int(cooldown_until - now)
+            minutes, seconds = divmod(remaining, 60)
+            body += (
+                f"\n\n⏳ <b>استراحت حیوان</b>\n"
+                f"زمان باقی‌مانده: <b>{minutes} دقیقه و {seconds} ثانیه</b>"
+            )
+        else:
+            if attacks_left <= 0:
+                attacks_left = ANIMAL_ATTACKS_PER_CYCLE
+            body += f"\n\n🎯 حملهٔ باقی‌مانده: <b>{attacks_left} از ۲</b>"
+
+        if phrase and phrase["active_phrase"]:
+            body += f"\n🔐 عبارت فعال: <code>{escape(phrase['active_phrase'])}</code>"
+        else:
+            body += "\n🔐 هنوز عبارت حمله تنظیم نکرده‌ای."
+
+    if mission:
+        mission_id = int(mission["id"])
+        status = mission["status"]
+
+        if status == "running":
+            remaining = max(
+                0, int(float(mission["completes_at"]) - time.time())
+            )
+            minutes, seconds = divmod(remaining, 60)
+            body += (
+                f"\n\n⏳ <b>مأموریت فعال</b>\n"
+                f"زمان باقی‌مانده: {minutes} دقیقه و {seconds} ثانیه"
+            )
+
+        elif status == "awaiting_replace":
+            body += (
+                "\n\n" + escape(mission["result_text"] or "حیوان جدید آماده است.")
+                + "\nآیا حیوان جدید جایگزین حیوان فعلی شود؟"
+            )
+            kb.row(
+                types.InlineKeyboardButton(
+                    "بله، جایگزین کن",
+                    callback_data=f"animal:replace:{mission_id}"
+                ),
+                types.InlineKeyboardButton(
+                    "خیر",
+                    callback_data=f"animal:keep:{mission_id}"
+                )
+            )
+
+        elif status == "ready":
+            if mission["reward_species"] in ANIMAL_DATA:
+                body += (
+                    "\n\n" + escape(mission["result_text"] or "حیوان جدید آماده دریافت است.")
+                )
+                kb.add(types.InlineKeyboardButton(
+                    "🎁 دریافت حیوان",
+                    callback_data=f"animal:claim:{mission_id}"
+                ))
+            else:
+                body += "\n\n" + escape(
+                    mission["result_text"] or "مأموریت به پایان رسید."
+                )
+                kb.add(types.InlineKeyboardButton(
+                    "بستن نتیجه",
+                    callback_data=f"animal:close:{mission_id}"
+                ))
+
+    kb.row(
+        types.InlineKeyboardButton(
+            "🧭 مأموریت‌های حیوانات", callback_data="animal:missions"
+        ),
+        types.InlineKeyboardButton(
+            "⬆️ ارتقای حیوان", callback_data="animal:upgrade"
+        )
+    )
+    kb.row(
+        types.InlineKeyboardButton(
+            "⚔️ حمله حیوان", callback_data="animal:attack"
+        ),
+        types.InlineKeyboardButton(
+            "🛡️ وضعیت دفاع", callback_data="animal:defense"
+        )
+    )
+    kb.add(types.InlineKeyboardButton(
+        "🔐 عبارت حمله", callback_data="animal:phrase"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+    ))
+
+    sent = ui_send_text(chat_id, body, reply_markup=kb)
+    register_ui_owner(chat_id, sent.message_id, uid)
+
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:")))
 @in_place_ui_callback
 def expansion_callback(call):
     data = call.data.split(":")
     uid = call.from_user.id
     get_player(call.from_user)
+    if data[0] == "animal" and len(data) > 1:
+        action = data[1]
+
+        if action == "attack":
+            with closing(db()) as conn:
+                animal = conn.execute(
+                    "SELECT species FROM player_animals WHERE user_id=?",
+                    (uid,)
+                ).fetchone()
+                phrase = conn.execute(
+                    "SELECT active_phrase FROM animal_attack_phrases WHERE user_id=?",
+                    (uid,)
+                ).fetchone()
+
+            if not animal:
+                bot.answer_callback_query(
+                    call.id, "ابتدا باید حیوان داشته باشی.",
+                    show_alert=True
+                )
+                return
+
+            if not phrase or not phrase["active_phrase"]:
+                bot.answer_callback_query(
+                    call.id, "ابتدا از بخش عبارت حمله، عبارت اختصاصی‌ات را تنظیم و تأیید کن.",
+                    show_alert=True
+                )
+                return
+
+            text = (
+                "⚔️ <b>حمله با حیوان</b>\n\n"
+                f"🔐 عبارت فعال تو: <code>{escape(phrase['active_phrase'])}</code>\n\n"
+                "برای حمله در گروه، روی پیام بازیکن موردنظر ریپلای کن "
+                "و همین عبارت را دقیقاً ارسال کن.\n"
+                "هر نوبت ۲ حمله داری؛ پس از حملهٔ دوم، حیوان ۳۰ دقیقه استراحت می‌کند.\n"
+                "سرقت فقط از کیف پول روح بازیکن انجام می‌شود، نه خزانه."
+            )
+            nav_save(call.message.chat.id, uid, "animal:attack")
+            kb = types.InlineKeyboardMarkup()
+            kb.add(types.InlineKeyboardButton(
+                "🔙 بازگشت", callback_data="nav:back"
+            ))
+            sent = ui_send_text(
+                call.message.chat.id, text, reply_markup=kb
+            )
+            register_ui_owner(call.message.chat.id, sent.message_id, uid)
+            bot.answer_callback_query(call.id)
+            return
+
+        if action == "phrase":
+            with closing(db()) as conn:
+                animal = conn.execute(
+                    "SELECT species FROM player_animals WHERE user_id=?",
+                    (uid,)
+                ).fetchone()
+
+            if not animal:
+                bot.answer_callback_query(
+                    call.id, "ابتدا باید یک حیوان داشته باشی.",
+                    show_alert=True
+                )
+                return
+
+            try:
+                bot.send_message(
+                    uid,
+                    "🔐 <b>تنظیم عبارت حمله</b>\\n\\n"
+                    "عبارت دلخواهت را بفرست. طول آن باید ۳ تا ۳۰ کاراکتر باشد.\\n"
+                    "عبارت باید بین بازیکنان یکتا باشد.\\n"
+                    "عبارت قبلی تا زمان تأیید عبارت جدید فعال می‌ماند.\\n\\n"
+                    "برای انصراف، /cancel را بفرست."
+                )
+            except Exception:
+                bot.answer_callback_query(
+                    call.id,
+                    "ابتدا ربات را در گفت‌وگوی خصوصی /start کن.",
+                    show_alert=True
+                )
+                return
+
+            with closing(db()) as conn:
+                conn.execute(
+                    "INSERT INTO user_states(user_id,state,payload,updated_at) "
+                    "VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET "
+                    "state=excluded.state,payload='',updated_at=excluded.updated_at",
+                    (uid, "animal_phrase_input", "", time.time())
+                )
+                conn.commit()
+
+            bot.answer_callback_query(call.id, "پیام خصوصی ارسال شد.")
+            return
+
+        if action == "phrase_confirm":
+            try:
+                with closing(db()) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+
+                    owned = conn.execute(
+                        "SELECT 1 FROM player_animals WHERE user_id=?",
+                        (uid,)
+                    ).fetchone()
+
+                    if not owned:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "برای فعال‌سازی عبارت باید حیوان داشته باشی.",
+                            show_alert=True
+                        )
+                        return
+
+                    row = conn.execute(
+                        "SELECT pending_phrase FROM animal_attack_phrases "
+                        "WHERE user_id=?",
+                        (uid,)
+                    ).fetchone()
+
+                    if not row or not row["pending_phrase"]:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "عبارت در انتظار تأیید پیدا نشد.",
+                            show_alert=True
+                        )
+                        return
+
+                    phrase = row["pending_phrase"]
+                    duplicate = conn.execute(
+                        "SELECT user_id FROM animal_attack_phrases "
+                        "WHERE user_id<>? AND "
+                        "(active_phrase=? OR pending_phrase=?) LIMIT 1",
+                        (uid, phrase, phrase)
+                    ).fetchone()
+
+                    if duplicate:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "این عبارت قبلاً توسط بازیکن دیگری انتخاب شده است.",
+                            show_alert=True
+                        )
+                        return
+
+                    conn.execute(
+                        "UPDATE animal_attack_phrases "
+                        "SET active_phrase=pending_phrase, pending_phrase=NULL, "
+                        "updated_at=? WHERE user_id=?",
+                        (time.time(), uid)
+                    )
+                    conn.commit()
+
+                bot.answer_callback_query(call.id, "عبارت حمله فعال شد.")
+                bot.edit_message_text(
+                    "✅ عبارت حمله با موفقیت فعال شد:\\n"
+                    f"<code>{escape(phrase)}</code>",
+                    call.message.chat.id,
+                    call.message.message_id
+                )
+            except Exception:
+                log.exception("Animal phrase confirmation failed")
+                bot.answer_callback_query(
+                    call.id, "فعال‌سازی انجام نشد؛ دوباره تلاش کن.",
+                    show_alert=True
+                )
+            return
+
+        if action == "phrase_cancel":
+            with closing(db()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "UPDATE animal_attack_phrases SET pending_phrase=NULL, "
+                    "updated_at=? WHERE user_id=?",
+                    (time.time(), uid)
+                )
+                conn.execute(
+                    "DELETE FROM user_states WHERE user_id=? AND state=?",
+                    (uid, "animal_phrase_input")
+                )
+                conn.commit()
+
+            bot.answer_callback_query(call.id, "عبارت جدید لغو شد.")
+            bot.edit_message_text(
+                "❌ تنظیم عبارت جدید لغو شد. عبارت قبلی همچنان فعال است.",
+                call.message.chat.id,
+                call.message.message_id
+            )
+            return
+
+        if action == "missions":
+            bot.answer_callback_query(call.id)
+            nav_save(call.message.chat.id, uid, "animal:missions")
+            show_animal_missions(call.message.chat.id, uid)
+            return
+
+        if action == "start" and len(data) == 3:
+            start_animal_mission(call, data[2])
+            return
+
+        if action == "home":
+            bot.answer_callback_query(call.id)
+            nav_save(call.message.chat.id, uid, "animal:home")
+            show_animal_home(call.message.chat.id, uid)
+            return
+
+        if action == "defense":
+            bot.answer_callback_query(call.id)
+            nav_save(call.message.chat.id, uid, "animal:defense")
+            show_animal_defense(call.message.chat.id, uid)
+            return
+
+        if action == "upgrade":
+            try:
+                with closing(db()) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+
+                    animal = conn.execute(
+                        "SELECT species, level FROM player_animals WHERE user_id=?",
+                        (uid,)
+                    ).fetchone()
+
+                    if not animal or animal["species"] not in ANIMAL_DATA:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "هنوز حیوانی نداری.", show_alert=True
+                        )
+                        return
+
+                    species = animal["species"]
+                    level = int(animal["level"])
+
+                    if level >= ANIMAL_MAX_LEVEL:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "حیوان به حداکثر سطح ۴۰ رسیده است.",
+                            show_alert=True
+                        )
+                        return
+
+                    cost = animal_upgrade_cost(species, level)
+
+                    cur = conn.execute(
+                        "UPDATE players SET souls=souls-? "
+                        "WHERE user_id=? AND souls>=?",
+                        (cost, uid, cost)
+                    )
+
+                    if cur.rowcount != 1:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "موجودی روح برای این ارتقا کافی نیست.",
+                            show_alert=True
+                        )
+                        return
+
+                    cur = conn.execute(
+                        "UPDATE player_animals SET level=level+1 "
+                        "WHERE user_id=? AND species=? AND level=?",
+                        (uid, species, level)
+                    )
+
+                    if cur.rowcount != 1:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "ارتقا انجام نشد؛ دوباره تلاش کن.",
+                            show_alert=True
+                        )
+                        return
+
+                    conn.commit()
+
+                bot.answer_callback_query(
+                    call.id,
+                    f"ارتقا موفق بود! هزینه: {fmt_num(cost)} روح",
+                    show_alert=True
+                )
+                nav_save(
+                    call.message.chat.id, uid, "animal:home", push=False
+                )
+                show_animal_home(call.message.chat.id, uid)
+            except Exception:
+                log.exception("Animal upgrade failed")
+                bot.answer_callback_query(
+                    call.id, "ارتقا ناموفق بود؛ دوباره تلاش کن.",
+                    show_alert=True
+                )
+            return
+
+        if action in ("claim", "replace", "keep", "close") and len(data) == 3:
+            try:
+                mission_id = int(data[2])
+                now = time.time()
+
+                with closing(db()) as conn:
+                    conn.execute("BEGIN IMMEDIATE")
+                    mission = conn.execute(
+                        "SELECT id, reward_species, status FROM animal_missions "
+                        "WHERE id=? AND user_id=?",
+                        (mission_id, uid)
+                    ).fetchone()
+
+                    if not mission:
+                        conn.rollback()
+                        bot.answer_callback_query(
+                            call.id, "این نتیجه متعلق به تو نیست یا پیدا نشد.",
+                            show_alert=True
+                        )
+                        return
+
+                    reward = mission["reward_species"]
+                    status = mission["status"]
+
+                    if action == "claim":
+                        if status != "ready" or reward not in ANIMAL_DATA:
+                            conn.rollback()
+                            bot.answer_callback_query(
+                                call.id, "این جایزه دیگر قابل دریافت نیست.",
+                                show_alert=True
+                            )
+                            return
+
+                        owned = conn.execute(
+                            "SELECT 1 FROM player_animals WHERE user_id=?",
+                            (uid,)
+                        ).fetchone()
+
+                        if owned:
+                            conn.rollback()
+                            bot.answer_callback_query(
+                                call.id,
+                                "حیوان فعلی داری؛ برای جایگزینی باید از گزینهٔ مربوط استفاده کنی.",
+                                show_alert=True
+                            )
+                            return
+
+                        conn.execute(
+                            "INSERT INTO player_animals "
+                            "(user_id, species, level, acquired_at) VALUES (?, ?, 1, ?)",
+                            (uid, reward, now)
+                        )
+                        conn.execute(
+                            "UPDATE animal_missions SET status='claimed', resolved_at=? "
+                            "WHERE id=? AND user_id=? AND status='ready'",
+                            (now, mission_id, uid)
+                        )
+                        message = "حیوان جدید با موفقیت دریافت شد!"
+
+                    elif action == "replace":
+                        if status != "awaiting_replace" or reward not in ANIMAL_DATA:
+                            conn.rollback()
+                            bot.answer_callback_query(
+                                call.id, "این جایگزینی دیگر معتبر نیست.",
+                                show_alert=True
+                            )
+                            return
+
+                        owned = conn.execute(
+                            "SELECT 1 FROM player_animals WHERE user_id=?",
+                            (uid,)
+                        ).fetchone()
+
+                        if not owned:
+                            conn.rollback()
+                            bot.answer_callback_query(
+                                call.id, "حیوان فعلی پیدا نشد؛ صفحه را تازه کن.",
+                                show_alert=True
+                            )
+                            return
+
+                        conn.execute(
+                            "UPDATE player_animals SET species=?, level=1, acquired_at=? "
+                            "WHERE user_id=?",
+                            (reward, now, uid)
+                        )
+                        conn.execute(
+                            "UPDATE animal_missions SET status='claimed', resolved_at=? "
+                            "WHERE id=? AND user_id=? AND status='awaiting_replace'",
+                            (now, mission_id, uid)
+                        )
+                        message = "حیوان جدید جایگزین شد و از سطح ۱ شروع می‌کند."
+
+                    elif action == "keep":
+                        if status != "awaiting_replace":
+                            conn.rollback()
+                            bot.answer_callback_query(
+                                call.id, "این نتیجه دیگر قابل تغییر نیست.",
+                                show_alert=True
+                            )
+                            return
+
+                        conn.execute(
+                            "UPDATE animal_missions SET status='declined', "
+                            "reward_species='', resolved_at=? "
+                            "WHERE id=? AND user_id=? AND status='awaiting_replace'",
+                            (now, mission_id, uid)
+                        )
+                        message = "حیوان قبلی حفظ شد؛ حیوان جدید دریافت نشد."
+
+                    else:  # close
+                        if status != "ready" or reward:
+                            conn.rollback()
+                            bot.answer_callback_query(
+                                call.id, "این نتیجه قابل بستن نیست.",
+                                show_alert=True
+                            )
+                            return
+
+                        conn.execute(
+                            "UPDATE animal_missions SET status='closed', resolved_at=? "
+                            "WHERE id=? AND user_id=? AND status='ready' "
+                            "AND reward_species=''",
+                            (now, mission_id, uid)
+                        )
+                        message = "نتیجه مأموریت بسته شد."
+
+                    conn.commit()
+
+                bot.answer_callback_query(call.id, message, show_alert=True)
+                nav_save(
+                    call.message.chat.id, uid, "animal:home", push=False
+                )
+                show_animal_home(call.message.chat.id, uid)
+                return
+
+            except Exception:
+                log.exception("Animal mission result action failed")
+                bot.answer_callback_query(
+                    call.id, "انجام عملیات ناموفق بود؛ دوباره تلاش کن.",
+                    show_alert=True
+                )
+                return
+
     if data[0] == "skin":
         skin_callback(call, data, uid)
         return
