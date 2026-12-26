@@ -2088,6 +2088,30 @@ def text_router(message):
     if text == "دیو برداشت":
         farm_action(message, "harvest"); return
 
+    if text in ("دیو حیوان", "دیو حیوان من"):
+        get_player(message.from_user)
+        show_animal_home(message.chat.id, message.from_user.id)
+        return
+    if text in ("دیو زره", "دیو بازار زره"):
+        open_game_section(message, "armor")
+        return
+    if text in ("دیو اسکین", "دیو اسکین من"):
+        get_player(message.from_user)
+        skin_menu(message.chat.id, message.from_user.id)
+        return
+    if text in ("دیو غذا", "دیو آذوقه", "دیو غذا دادن"):
+        get_player(message.from_user)
+        show_food_detail(message.chat.id, message.from_user.id)
+        return
+    if text in ("دیو مدیریت سرباز", "دیو حذف سرباز"):
+        get_player(message.from_user)
+        show_soldier_manage(message.chat.id, message.from_user.id)
+        return
+    if text in ("دیو کلکسیون", "دیو مجموعه"):
+        get_player(message.from_user)
+        show_collection_page(message.chat.id, message.from_user.id)
+        return
+
     if text in ("دیو من", "👹 دیو من"):
         send_profile(message.chat.id, message.from_user)
         return
@@ -2108,7 +2132,7 @@ def text_router(message):
             "فعلاً تجهیزات قابل‌نمایش در انبارت همین موارد هستند.",
             reply_markup=back_keyboard()
         )
-    elif text == "🏆 رتبه‌بندی":
+    elif text in ("🏆 رتبه‌بندی", "دیو رتبه", "دیو رتبه‌بندی"):
         with closing(db()) as conn:
             rows = conn.execute(
                 "SELECT first_name, username, user_id, level, xp, wins FROM players "
@@ -2121,7 +2145,7 @@ def text_router(message):
         if not rows:
             lines.append("هنوز بازیکنی ثبت نشده است.")
         bot.send_message(message.chat.id, "\n".join(lines), reply_markup=back_keyboard())
-    elif text == "📖 راهنما":
+    elif text in ("📖 راهنما", "دیو راهنما"):
         show_help(message.chat.id)
     elif text == "🏦 خزانه":
         get_player(message.from_user)
