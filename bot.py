@@ -2087,8 +2087,7 @@ def text_router(message):
         farm_action(message, "plant"); return
     if text == "دیو برداشت":
         farm_action(message, "harvest"); return
-    if text == "دیو سرباز":
-        recruit_soldier(message); return
+
     if text in ("دیو من", "👹 دیو من"):
         send_profile(message.chat.id, message.from_user)
         return
