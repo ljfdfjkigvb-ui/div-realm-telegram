@@ -3020,7 +3020,7 @@ def show_skin_detail(chat_id, uid, key):
         "🎒 اسکین‌های من", callback_data="skin:mine"
     ))
     kb.add(types.InlineKeyboardButton(
-        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+        "🔙 بازگشت به صفحه قبل", callback_data="menu:shop"
     ))
 
     caption = (
@@ -3046,7 +3046,7 @@ def show_weapon_detail(chat_id, uid, weapon):
             callback_data="weapon:buy:" + weapon
         ))
     kb.add(types.InlineKeyboardButton(
-        "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
+        "🔙 بازگشت به صفحه قبل", callback_data="menu:shop"
     ))
 
     caption = (
