@@ -2531,17 +2531,10 @@ def skin_mine_page(chat_id, uid, index=None):
     kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
 
-    path = ASSET_DIR / item["image"]
-    if not path.is_file():
-        send_owned_message(chat_id, uid, caption + "\\n⚠️ تصویر این اسکین پیدا نشد.", reply_markup=kb)
-        return
-
-    with path.open("rb") as photo:
-        sent = ui_send_photo(
-            chat_id, photo, caption=caption,
-            reply_markup=kb, parse_mode="HTML"
-        )
-    register_ui_owner(chat_id, sent.message_id, uid)
+    send_owned_message(
+        chat_id, uid, caption,
+        reply_markup=kb, parse_mode="HTML"
+    )
 
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
@@ -3064,7 +3057,7 @@ def show_skin_detail(chat_id, uid, key):
         + f"💎 قیمت: <b>{fmt_num(item['price'])} جم</b>\n"
         + f"{stock_text}"
     )
-    send_asset_card(chat_id, item["image"], caption, kb, uid)
+    send_owned_message(chat_id, uid, caption, reply_markup=kb)
 
 
 def show_weapon_detail(chat_id, uid, weapon):
