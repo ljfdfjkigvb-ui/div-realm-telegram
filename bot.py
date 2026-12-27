@@ -1278,25 +1278,38 @@ def ui_send_photo(chat_id, photo, *args, **kwargs):
     if target is None:
         return bot.send_photo(chat_id, photo, *args, **kwargs)
 
-    caption = kwargs.get("caption")
-    markup = kwargs.get("reply_markup")
-    edit_kwargs = _ui_edit_kwargs(kwargs)
     media = types.InputMediaPhoto(
         media=photo,
-        caption=caption,
-        parse_mode=edit_kwargs.get("parse_mode"),
+        caption=kwargs.get("caption"),
+        parse_mode=_ui_edit_kwargs(kwargs).get("parse_mode"),
     )
     try:
         bot.edit_message_media(
             media=media,
             chat_id=chat_id,
             message_id=target.message_id,
-            reply_markup=markup,
+            reply_markup=kwargs.get("reply_markup"),
         )
+        return target
     except ApiTelegramException as exc:
-        if "message is not modified" not in str(exc).lower():
+        error = str(exc).lower()
+        if "message is not modified" in error:
+            return target
+        if not any(term in error for term in (
+            "there is no media in the message to edit",
+            "message can't be edited",
+            "message cannot be edited",
+        )):
             raise
-    return target
+
+    try:
+        bot.delete_message(chat_id, target.message_id)
+    except Exception:
+        pass
+    if hasattr(photo, "seek"):
+        photo.seek(0)
+    return bot.send_photo(chat_id, photo, *args, **kwargs)
+
 
 # --- End in-place navigation helpers ---
 
@@ -2467,7 +2480,7 @@ def skin_gun_page(chat_id, uid, weapon_index):
     )
 
 
-def skin_mine_page(chat_id, uid):
+def skin_mine_page(chat_id, uid, index=None):
     with closing(db()) as conn:
         rows = conn.execute(
             "SELECT id, skin_key, gifted_once, edition_no FROM weapon_skin_inventory "
@@ -2475,36 +2488,66 @@ def skin_mine_page(chat_id, uid):
             (uid,)
         ).fetchall()
 
-    kb = types.InlineKeyboardMarkup(row_width=1)
-    lines = ["🎒 <b>اسکین‌های من</b>"]
+    owned = [(row, SKIN_CATALOG.get(row["skin_key"])) for row in rows]
+    owned = [(row, item) for row, item in owned if item]
 
-    for row in rows:
-        item = SKIN_CATALOG.get(row["skin_key"])
-        if not item:
-            continue
-        edition = int(row["edition_no"] or 0)
-        lines.append(
-            f"#{row['id']} · نسخه #{edition} · "
-            f"{item['name']} ({item['weapon']})"
+    if not owned:
+        kb = types.InlineKeyboardMarkup(row_width=1)
+        kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
+        kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
+        send_owned_message(
+            chat_id, uid,
+            game_header("🎒 اسکین‌های من", "هنوز اسکینی در کلکسیونت نداری."),
+            reply_markup=kb
         )
-        if int(row["gifted_once"]):
-            lines.append("   🔒 این نسخه قابل هدیه‌دادن مجدد نیست.")
+        return
+
+    if index is None:
+        index = len(owned) - 1
+    index = max(0, min(int(index), len(owned) - 1))
+
+    row, item = owned[index]
+    caption = (
+        game_header(f"🎨 {item['name']}", f"اسکین {index + 1} از {len(owned)}")
+        + f"🔫 سلاح: <b>{escape(item['weapon'])}</b>\\n"
+        + f"⚡ افزایش قدرت: <b>+{item['bonus']}%</b>\\n"
+        + f"🏷️ شماره نسخه: <b>#{int(row['edition_no'] or 0)}</b>\\n"
+        + f"🆔 شناسه کلکسیون: <b>#{row['id']}</b>"
+    )
+    if int(row["gifted_once"]):
+        caption += "\\n🔒 این نسخه قبلاً هدیه شده و قابل هدیه‌دادن مجدد نیست."
+
+    kb = types.InlineKeyboardMarkup(row_width=2)
+    if len(owned) > 1:
+        nav = []
+        if index > 0:
+            nav.append(types.InlineKeyboardButton("⬅️ قبلی", callback_data=f"skin:owned:{index - 1}"))
+        if index < len(owned) - 1:
+            nav.append(types.InlineKeyboardButton("بعدی ➡️", callback_data=f"skin:owned:{index + 1}"))
+        if nav:
+            kb.row(*nav)
+
+    kb.add(types.InlineKeyboardButton(
+        f"⚔️ تجهیز {item['name']}", callback_data=f"skin:equip:{row['id']}"
+    ))
+    if not int(row["gifted_once"]):
         kb.add(types.InlineKeyboardButton(
-            f"⚔️ تجهیز {item['name']} · #{row['id']}",
-            callback_data=f"skin:equip:{row['id']}"
+            f"🎁 هدیه {item['name']}", callback_data=f"skin:gift:{row['id']}"
         ))
-        if not int(row["gifted_once"]):
-            kb.add(types.InlineKeyboardButton(
-                f"🎁 هدیه {item['name']} · #{row['id']}",
-                callback_data=f"skin:gift:{row['id']}"
-            ))
-
-    if not rows:
-        lines.append("هنوز اسکینی نخریده‌ای.")
-
     kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
-    send_owned_message(chat_id, uid, "\n".join(lines), reply_markup=kb)
+
+    path = ASSET_DIR / item["image"]
+    if not path.is_file():
+        send_owned_message(chat_id, uid, caption + "\\n⚠️ تصویر این اسکین پیدا نشد.", reply_markup=kb)
+        return
+
+    with path.open("rb") as photo:
+        sent = ui_send_photo(
+            chat_id, photo, caption=caption,
+            reply_markup=kb, parse_mode="HTML"
+        )
+    register_ui_owner(chat_id, sent.message_id, uid)
 
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
@@ -3084,6 +3127,16 @@ def skin_callback(call, data, uid):
         bot.answer_callback_query(call.id)
         nav_save(call.message.chat.id, uid, "skin:mine")
         skin_mine_page(call.message.chat.id, uid)
+        return
+
+    if action == "owned":
+        try:
+            index = int(data[2])
+        except (IndexError, ValueError):
+            bot.answer_callback_query(call.id, "صفحه نامعتبر است.", show_alert=True)
+            return
+        bot.answer_callback_query(call.id)
+        skin_mine_page(call.message.chat.id, uid, index)
         return
 
     if action == "view":
