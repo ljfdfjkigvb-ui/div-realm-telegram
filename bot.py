@@ -841,6 +841,13 @@ def fmt_num(value):
     return f"{int(value):,}".replace(",", "٬")
 
 
+def game_header(title, subtitle=None):
+    text = f"⚜️ <b>{escape(str(title))}</b> ⚜️\n━━━━━━━━━━━━━━━━━━"
+    if subtitle:
+        text += f"\n{escape(str(subtitle))}"
+    return text + "\n\n"
+
+
 def safe_name(row):
     # Battle reports show display names only: never usernames or numeric IDs.
     return escape((row["first_name"] or "بازیکن").strip())
@@ -1383,8 +1390,7 @@ def send_shop_hub(chat_id, user_id):
 
     sent = ui_send_text(
         chat_id,
-        "🛒 <b>فروشگاه جامع قلمرو دیو</b>\n\n"
-        "دسته موردنظرت رو انتخاب کن:",
+        game_header("🛒 فروشگاه جامع قلمرو دیو", "دسته موردنظرت رو انتخاب کن:"),
         reply_markup=kb
     )
     with closing(db()) as conn:
@@ -2380,7 +2386,7 @@ def skin_menu(chat_id, uid):
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
     send_owned_message(
         chat_id, uid,
-        "🎨 <b>فروشگاه اسکین تفنگ‌ها</b>\nبرای دیدن هفت اسکین هر تفنگ انتخابش کن.",
+        game_header("🎨 فروشگاه اسکین تفنگ‌ها", "برای دیدن هفت اسکین هر تفنگ انتخابش کن."),
         reply_markup=kb
     )
 
@@ -2398,7 +2404,7 @@ def skin_gun_page(chat_id, uid, weapon_index):
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
     send_owned_message(
         chat_id, uid,
-        f"🔫 <b>{escape(weapon)}</b>\nهفت اسکین اختصاصی این تفنگ:",
+        game_header(f"🔫 {weapon}", "هفت اسکین اختصاصی این تفنگ:"),
         reply_markup=kb
     )
 
@@ -2474,10 +2480,10 @@ def show_crop_detail(chat_id, uid, crop_key):
     ))
 
     caption = (
-        f"{crop['emoji']} <b>{crop['name']}</b>\n"
-        f"⏳ زمان رشد: {crop['hours']} ساعت\n"
-        f"🍖 محصول: {crop['yield']} غذا\n"
-        f"🌱 هزینه بذر: {crop['seed_price']} روح"
+        game_header(f"{crop['emoji']} {crop['name']}")
+        + f"⏳ زمان رشد: <b>{crop['hours']} ساعت</b>\n"
+        + f"🍖 محصول: <b>{crop['yield']} غذا</b>\n"
+        + f"🌱 هزینه بذر: <b>{fmt_num(crop['seed_price'])} روح</b>"
     )
     send_asset_card(chat_id, crop["image"], caption, kb, uid)
 
@@ -2543,10 +2549,10 @@ def show_soldier_detail(chat_id, uid, soldier_key):
     ))
 
     caption = (
-        f"🪖 <b>{spec['name']}</b>\n"
-        f"💥 دمیج در هر حمله: {spec['damage'][0]} تا {spec['damage'][1]}\n"
-        f"🍖 مصرف غذا در هر ۱۲ ساعت: {spec['food']} واحد\n"
-        f"💰 قیمت: {fmt_num(spec['price'])} {cur}"
+        game_header(f"🪖 {spec['name']}")
+        + f"💥 دمیج در هر حمله: <b>{spec['damage'][0]} تا {spec['damage'][1]}</b>\n"
+        + f"🍖 مصرف غذا در هر ۱۲ ساعت: <b>{spec['food']} واحد</b>\n"
+        + f"💰 قیمت: <b>{fmt_num(spec['price'])} {cur}</b>"
     )
     send_asset_card(chat_id, spec["image"], caption, kb, uid)
 
@@ -2561,8 +2567,8 @@ def show_land_detail(chat_id, uid):
     ))
     send_asset_card(
         chat_id, "lands/royal_farm.jpg",
-        "🌱 <b>زمین کشاورزی قلمرو دیو</b>\n"
-        "هر بازیکن یک قطعه زمین رایگان دارد؛ "
+        game_header("🌱 زمین کشاورزی قلمرو دیو")
+        + "هر بازیکن یک قطعه زمین رایگان دارد؛ "
         "زمین‌های بیشتر با روح خریداری می‌شوند.",
         kb, uid
     )
@@ -2576,9 +2582,9 @@ def show_soldier_manage(chat_id, uid):
         ).fetchall()
     kb = types.InlineKeyboardMarkup(row_width=1)
     if not units:
-        caption = "🪖 <b>مدیریت سربازها</b>\nهنوز سربازی نداری."
+        caption = game_header("🪖 مدیریت سربازها", "هنوز سربازی نداری.")
     else:
-        caption = f"🪖 <b>مدیریت سربازها</b>\nتعداد: {len(units)} از ۵\nبرای حذف، سرباز موردنظر را انتخاب کن:"
+        caption = game_header("🪖 مدیریت سربازها", f"تعداد: {len(units)} از ۵\nبرای حذف، سرباز موردنظر را انتخاب کن.")
         for unit in units:
             spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
             kb.add(types.InlineKeyboardButton(
@@ -2624,9 +2630,10 @@ def show_food_detail(chat_id, uid):
     else:
         lines.append("همهٔ سربازها فعلاً سیر هستند.")
     caption = (
-        "🍖 <b>آذوقه سربازها</b>\n"
-        f"غذای انبار: <b>{food}</b>\n"
-        "هر سرباز هر ۱۲ ساعت غذا می‌خواهد و پس از ۴۸ ساعت بی‌غذایی فرار می‌کند.\n\n"
+        game_header("🍖 آذوقه سربازها", f"غذای موجود در انبار: {fmt_num(food)}")
+        + "━━━━━━━━━━━━━━━━━━\n"
+        + "⏳ هر سرباز هر ۱۲ ساعت غذا می‌خواهد.\n"
+        + "⚠️ پس از ۴۸ ساعت بی‌غذایی فرار می‌کند.\n\n"
         + "\n".join(lines)
     )
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به پادگان", callback_data="section:soldiers"))
@@ -2959,11 +2966,10 @@ def show_skin_detail(chat_id, uid, key):
     ))
 
     caption = (
-        f"🎨 <b>{item['name']}</b>\n"
-        f"🔫 تفنگ: {item['weapon']}\n"
-        f"💥 افزایش دمیج: +{item['bonus']}%\n"
-        f"💎 قیمت: {item['price']:,} جم\n"
-        f"{stock_text}"
+        game_header(f"🎨 {item['name']}", f"🔫 سلاح: {item['weapon']}")
+        + f"💥 افزایش قدرت دمیج: <b>+{item['bonus']}٪</b>\n"
+        + f"💎 قیمت: <b>{fmt_num(item['price'])} جم</b>\n"
+        + f"{stock_text}"
     )
     send_asset_card(chat_id, item["image"], caption, kb, uid)
 
@@ -2986,10 +2992,10 @@ def show_weapon_detail(chat_id, uid, weapon):
     ))
 
     caption = (
-        f"{info['emoji']} <b>{escape(weapon)}</b>\n"
-        f"💥 دمیج: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\n"
-        f"🎯 مهمات: {'نامحدود' if not info['ammo'] else 'مصرفی'}\n"
-        f"{escape(info['description'])}"
+        game_header(f"{info['emoji']} {weapon}")
+        + f"💥 قدرت تخریب: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\n"
+        + f"🎯 مهمات: <b>{'نامحدود' if not info['ammo'] else 'مصرفی'}</b>\n"
+        + f"📝 {escape(info['description'])}"
     )
     send_asset_card(chat_id, info["image"], caption, kb, uid)
 
@@ -3383,10 +3389,13 @@ def show_animal_missions(chat_id, uid):
 
     sent = ui_send_text(
         chat_id,
-        "🧭 <b>مأموریت‌های حیوانات</b>\n\n"
-        "یک مأموریت انتخاب کن. پس از شروع، امکان لغو آن وجود ندارد "
-        "و زمان مأموریت حتی هنگام آفلاین بودن تو ادامه دارد.\n\n"
-        "⚠️ مأموریت افسانه‌ای فقط برای بازیکنان سطح ۸۰ به بالا است.",
+        game_header(
+            "🧭 مأموریت‌های حیوانات",
+            "یک مأموریت انتخاب کن."
+        )
+        + "⏳ زمان مأموریت حتی هنگام آفلاین بودن ادامه دارد.\n"
+        + "⚠️ پس از شروع، امکان لغو وجود ندارد.\n"
+        + "✨ مأموریت افسانه‌ای فقط برای سطح ۸۰ به بالا است.",
         reply_markup=kb
     )
     register_ui_owner(chat_id, sent.message_id, uid)
@@ -3406,7 +3415,7 @@ def show_animal_defense(chat_id, uid):
 
     if not animal or animal["species"] not in ANIMAL_DATA:
         body = (
-            "🛡️ <b>وضعیت دفاع حیوان</b>\n\n"
+            game_header("🛡️ وضعیت دفاع حیوان") +
             "هنوز حیوانی نداری. ابتدا از بخش مأموریت‌ها حیوان به‌دست بیاور."
         )
     else:
@@ -3418,7 +3427,7 @@ def show_animal_defense(chat_id, uid):
         total_defense = animal_defense(species, level)
 
         body = (
-            "🛡️ <b>وضعیت دفاع حیوان</b>\n\n"
+            game_header("🛡️ وضعیت دفاع حیوان") +
             f"🐾 حیوان: <b>{escape(info[0])}</b>\n"
             f"⭐ سطح: <b>{level}/{ANIMAL_MAX_LEVEL}</b>\n"
             f"🛡️ دفاع پایه: <b>{base_defense}%</b>\n"
@@ -3464,7 +3473,7 @@ def show_animal_home(chat_id, uid):
         damage = animal_damage(species)
 
         body = (
-            "👹 <b>دیو حیوان من</b>\n\n"
+            game_header("👹 دیو حیوان من") +
             f"🐾 حیوان: <b>{escape(info[0])}</b>\n"
             f"⭐ سطح: <b>{level}/{ANIMAL_MAX_LEVEL}</b>\n"
             f"⚔️ قدرت حمله: <b>{damage}</b>\n"
@@ -3475,7 +3484,7 @@ def show_animal_home(chat_id, uid):
             body += f"\n⬆️ هزینه ارتقای بعدی: <b>{fmt_num(cost)} روح</b>\n"
     else:
         body = (
-            "👹 <b>دیو حیوان من</b>\n\n"
+            game_header("👹 دیو حیوان من") +
             "هنوز حیوانی نداری.\n"
             "برای به‌دست‌آوردن حیوان، مأموریت انجام بده."
         )
@@ -4297,7 +4306,11 @@ def show_collectible_detail(chat_id, uid, kind, key):
     ))
 
     art = ASSET_DIR / "collectibles" / (key + ".jpg")
-    caption = f"<b>{name}</b>\nکمیابی: {rarity}\nقیمت: {fmt_num(price)} {cur}"
+    caption = (
+        game_header(f"✨ {name}")
+        + f"💎 درجه کمیابی: <b>{rarity}</b>\n"
+        + f"💰 قیمت: <b>{fmt_num(price)} {cur}</b>"
+    )
 
     sent = ui_send_text(chat_id, caption, reply_markup=kb)
 
@@ -4336,7 +4349,7 @@ def show_collection_page(chat_id, uid):
             (uid,)
         ).fetchall()
 
-    lines = ["📚 <b>کلکسیون تو</b>", "━━━━━━━━━━━━━━━━━━"]
+    lines = [game_header("📚 کلکسیون تو").rstrip()]
     for row in rows:
         catalog = DEMON_ITEMS if row["kind"] == "demon" else SHADOW_ITEMS
         item = catalog.get(row["item_key"])
