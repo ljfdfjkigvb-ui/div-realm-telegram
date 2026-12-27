@@ -1648,38 +1648,24 @@ def handle_attack(message):
             conn.execute("UPDATE players SET level=level+?, level_souls=level_souls-? WHERE user_id=?", (gained_levels, gained_levels * LEVEL_SOULS, attacker.id))
         conn.commit()
     text = (
-        "👑 <b>⚔️ گزارش نبرد قلمرو دیو ⚔️</b> 👑\n"
+        "⚔️ <b>گزارش نبرد قلمرو دیو</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        "🔥 <b>اطلاعات نبرد</b>\n"
         f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
         f"🎯 هدف: <b>{safe_name(t)}</b>\n"
-        f"🗡️ سلاح: <b>{escape(a['weapon'])}</b>\n"
+        f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
         f"{skin_report_line}"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "💥 <b>نتیجه حمله</b>\n"
         f"🪖 آسیب سربازها: <b>{soldier_damage}</b>\n"
-        f"💢 آسیب واردشده: <b>{damage}</b>\n"
-        f"💚 جان باقی‌مانده هدف: <b>{new_hp}/{t['max_hp']}</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "🎁 <b>غنیمت نبرد</b>\n"
+        f"💥 آسیب واردشده: <b>{damage}</b>\n"
+        f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{t['max_hp']}</b>\n"
         f"👻 پاداش آسیب: <b>+{fmt_num(reward)} روح</b>\n"
-        f"💰 غارت کیف پول: <b>{fmt_num(loot)} روح</b>\n"
+        f"💰 غارت کیف پول هدف: <b>{fmt_num(loot)} روح</b>\n"
         "━━━━━━━━━━━━━━━━━━"
     )
     if new_hp <= 0:
-        text += f"\n💀 هدف شکست خورد و تا ۵ دقیقه دیگر احیا می‌شود."
+        text += "\n💀 هدف شکست خورد و تا ۵ دقیقه دیگر احیا می‌شود."
     if gained_levels:
-        final_level = a["level"] + gained_levels
-        text += (
-            "\n\n👑 <b>⚜️ ارتقای باشکوه سطح ⚜️</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            f"🎉 تبریک جنگجوی دیو! <b>{gained_levels}</b> سطح ارتقا گرفتی.\n"
-            f"🏆 سطح جدید: <b>{final_level}</b>\n"
-            "🔥 قدرتت در قلمرو دیو بیشتر شد!\n"
-            "━━━━━━━━━━━━━━━━━━"
-        )
+        text += f"\n\n🎉 تبریک! {gained_levels} سطح ارتقا گرفتی. سطح فعلی: {a['level'] + gained_levels}"
     bot.reply_to(message, text)
-
 
 
 def handle_animal_attack(message):
