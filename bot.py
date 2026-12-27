@@ -2862,8 +2862,6 @@ def buy_soldier(user_id, soldier_key, chat_id, callback=None):
         conn.commit()
     if callback:
         bot.answer_callback_query(callback.id, "🪖 سرباز با موفقیت استخدام شد!")
-    nav_save(chat_id, user_id, "section:soldiers", push=False)
-    send_section(chat_id, "soldiers", user_id)
 
 
 def process_soldier_upkeep():
