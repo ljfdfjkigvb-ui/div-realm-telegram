@@ -436,6 +436,54 @@ def init_db():
                 PRIMARY KEY(user_id, weapon_key)
             );
         """)
+        ensure_column(conn, "weapon_skin_stock", "restock_at", "REAL NOT NULL DEFAULT 0")
+        ensure_column(conn, "weapon_skin_stock", "edition_counter", "INTEGER NOT NULL DEFAULT 0")
+        ensure_column(conn, "weapon_skin_inventory", "edition_no", "INTEGER NOT NULL DEFAULT 0")
+
+        for skin_row in conn.execute(
+            "SELECT DISTINCT skin_key FROM weapon_skin_inventory"
+        ).fetchall():
+            skin_key = skin_row["skin_key"]
+            old_rows = conn.execute(
+                "SELECT id, edition_no FROM weapon_skin_inventory WHERE skin_key=? ORDER BY id",
+                (skin_key,)
+            ).fetchall()
+            next_no = 0
+            for old in old_rows:
+                current_no = int(old["edition_no"] or 0)
+                if current_no <= 0:
+                    next_no += 1
+                    conn.execute(
+                        "UPDATE weapon_skin_inventory SET edition_no=? WHERE id=?",
+                        (next_no, old["id"])
+                    )
+                else:
+                    next_no = max(next_no, current_no)
+
+            latest = conn.execute(
+                "SELECT MAX(acquired_at) FROM weapon_skin_inventory WHERE skin_key=?",
+                (skin_key,)
+            ).fetchone()[0]
+            reserved = bool(latest and time.time() < float(latest) + 16 * 86400)
+
+            conn.execute(
+                """INSERT OR IGNORE INTO weapon_skin_stock
+                   (month_key, skin_key, sold_count, restock_at, edition_counter)
+                   VALUES('limited-v1', ?, ?, ?, ?)""",
+                (
+                    skin_key,
+                    1 if reserved else 0,
+                    float(latest) + 16 * 86400 if reserved else 0,
+                    next_no
+                )
+            )
+            conn.execute(
+                """UPDATE weapon_skin_stock
+                   SET edition_counter=MAX(edition_counter, ?)
+                   WHERE month_key='limited-v1' AND skin_key=?""",
+                (next_no, skin_key)
+            )
+
         conn.execute("""
             CREATE TABLE IF NOT EXISTS ui_navigation (
                 chat_id INTEGER NOT NULL,
@@ -1479,9 +1527,10 @@ def handle_attack(message):
     weapon_damage = random.randint(*weapon_stats["damage"])
 
     # Apply the equipped skin bonus to weapon damage only.
+    skin_report_line = ""
     with closing(db()) as conn:
         active_skin = conn.execute(
-            "SELECT i.skin_key FROM player_weapon_skin p "
+            "SELECT i.skin_key, i.edition_no FROM player_weapon_skin p "
             "JOIN weapon_skin_inventory i ON i.id=p.inventory_id "
             "WHERE p.user_id=? AND p.weapon_key=? AND i.user_id=?",
             (attacker.id, a["weapon"], attacker.id)
@@ -1493,6 +1542,12 @@ def handle_attack(message):
             weapon_damage = int(round(
                 weapon_damage * (100 + skin_spec["bonus"]) / 100
             ))
+            skin_edition = int(active_skin["edition_no"] or 0)
+            skin_report_line = (
+                f"🎨 اسکین فعال: <b>{escape(skin_spec['name'])}</b>\n"
+                f"🏷️ نسخه: <b>#{skin_edition}</b> · "
+                f"افزایش قدرت: <b>+{skin_spec['bonus']}%</b>\\n"
+            )
 
     soldier_damage = 0
     with closing(db()) as conn:
@@ -1531,6 +1586,7 @@ def handle_attack(message):
         f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
         f"🎯 هدف: <b>{safe_name(t)}</b>\n"
         f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
+        f"{skin_report_line}"
         f"🪖 دمیج سربازها: <b>{soldier_damage}</b>\n"
         f"💥 دمیج واردشده: <b>{damage}</b>\n"
         f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{t['max_hp']}</b>\n"
@@ -1961,6 +2017,17 @@ def text_router(message):
                     bot.reply_to(message, "این اسکین دیگر قابل هدیه نیست.")
                     return
 
+                received_before = conn.execute(
+                    "SELECT 1 FROM weapon_skin_inventory WHERE gifted_once=1 AND gifted_to=? LIMIT 1",
+                    (target_id,)
+                ).fetchone()
+                if received_before:
+                    conn.rollback()
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(message, "این بازیکن قبلاً اسکین هدیه گرفته و امکان دریافت دوباره ندارد.")
+                    return
+
                 conn.execute(
                     "UPDATE weapon_skin_inventory SET user_id=?, gifted_once=1, gifted_to=? WHERE id=? AND user_id=?",
                     (target_id, target_id, inventory_id, message.from_user.id)
@@ -2339,7 +2406,7 @@ def skin_gun_page(chat_id, uid, weapon_index):
 def skin_mine_page(chat_id, uid):
     with closing(db()) as conn:
         rows = conn.execute(
-            "SELECT id, skin_key, gifted_once FROM weapon_skin_inventory "
+            "SELECT id, skin_key, gifted_once, edition_no FROM weapon_skin_inventory "
             "WHERE user_id=? ORDER BY id",
             (uid,)
         ).fetchall()
@@ -2351,7 +2418,13 @@ def skin_mine_page(chat_id, uid):
         item = SKIN_CATALOG.get(row["skin_key"])
         if not item:
             continue
-        lines.append(f"#{row['id']} · {item['name']} ({item['weapon']})")
+        edition = int(row["edition_no"] or 0)
+        lines.append(
+            f"#{row['id']} · نسخه #{edition} · "
+            f"{item['name']} ({item['weapon']})"
+        )
+        if int(row["gifted_once"]):
+            lines.append("   🔒 این نسخه قابل هدیه‌دادن مجدد نیست.")
         kb.add(types.InlineKeyboardButton(
             f"⚔️ تجهیز {item['name']} · #{row['id']}",
             callback_data=f"skin:equip:{row['id']}"
@@ -2856,18 +2929,28 @@ def show_skin_detail(chat_id, uid, key):
         send_owned_message(chat_id, uid, "اسکین پیدا نشد.")
         return
 
+    now = time.time()
     with closing(db()) as conn:
         stock = conn.execute(
-            "SELECT sold_count FROM weapon_skin_stock WHERE month_key=? AND skin_key=?",
-            (skin_month_key(), key)
+            "SELECT sold_count, restock_at FROM weapon_skin_stock WHERE month_key='limited-v1' AND skin_key=?",
+            (key,)
         ).fetchone()
+
     sold = int(stock["sold_count"]) if stock else 0
+    restock_at = float(stock["restock_at"] or 0) if stock else 0
+    available = sold == 0 or restock_at <= now
 
     kb = types.InlineKeyboardMarkup()
-    kb.add(types.InlineKeyboardButton(
-        f"🛒 خرید · {item['price']:,} جم",
-        callback_data=f"skin:buy:{key}"
-    ))
+    if available:
+        kb.add(types.InlineKeyboardButton(
+            f"🛒 خرید · {item['price']:,} جم",
+            callback_data=f"skin:buy:{key}"
+        ))
+        stock_text = "📦 موجودی: ۱ نسخه آماده خرید"
+    else:
+        days = max(1, int((restock_at - now + 86399) // 86400))
+        stock_text = f"⏳ شارژ مجدد تا {days} روز دیگر"
+
     kb.add(types.InlineKeyboardButton(
         "🎒 اسکین‌های من", callback_data="skin:mine"
     ))
@@ -2880,7 +2963,7 @@ def show_skin_detail(chat_id, uid, key):
         f"🔫 تفنگ: {item['weapon']}\\n"
         f"💥 افزایش دمیج: +{item['bonus']}%\\n"
         f"💎 قیمت: {item['price']:,} جم\\n"
-        f"📦 موجودی این ماه: {max(0, 10-sold)} از ۱۰ نسخه"
+        f"{stock_text}"
     )
     send_asset_card(chat_id, item["image"], caption, kb, uid)
 
@@ -2969,40 +3052,56 @@ def skin_callback(call, data, uid):
                     bot.answer_callback_query(call.id, "جم کافی نداری.", show_alert=True)
                     return
 
-                month = skin_month_key()
+                now = time.time()
                 conn.execute(
-                    "INSERT OR IGNORE INTO weapon_skin_stock(month_key,skin_key,sold_count) VALUES(?,?,0)",
-                    (month, key)
+                    """INSERT OR IGNORE INTO weapon_skin_stock
+                       (month_key, skin_key, sold_count, restock_at, edition_counter)
+                       VALUES('limited-v1', ?, 0, 0, 0)""",
+                    (key,)
                 )
                 stock = conn.execute(
-                    "SELECT sold_count FROM weapon_skin_stock WHERE month_key=? AND skin_key=?",
-                    (month, key)
+                    """SELECT sold_count, restock_at, edition_counter
+                       FROM weapon_skin_stock
+                       WHERE month_key='limited-v1' AND skin_key=?""",
+                    (key,)
                 ).fetchone()
 
-                if int(stock["sold_count"]) >= 10:
+                if int(stock["sold_count"]) >= 1 and float(stock["restock_at"] or 0) > now:
+                    days = max(1, int((float(stock["restock_at"]) - now + 86399) // 86400))
                     conn.rollback()
                     bot.answer_callback_query(
-                        call.id, "موجودی این اسکین برای این ماه تمام شده است.",
+                        call.id,
+                        f"این اسکین {days} روز دیگر شارژ می‌شود.",
                         show_alert=True
                     )
                     return
+
+                edition_no = int(stock["edition_counter"] or 0) + 1
 
                 conn.execute(
                     "UPDATE players SET gems=gems-? WHERE user_id=?",
                     (item["price"], uid)
                 )
                 conn.execute(
-                    "INSERT INTO weapon_skin_inventory(user_id,skin_key,acquired_at) VALUES(?,?,?)",
-                    (uid, key, time.time())
+                    """INSERT INTO weapon_skin_inventory
+                       (user_id, skin_key, acquired_at, edition_no)
+                       VALUES(?,?,?,?)""",
+                    (uid, key, now, edition_no)
                 )
                 conn.execute(
-                    "UPDATE weapon_skin_stock SET sold_count=sold_count+1 WHERE month_key=? AND skin_key=?",
-                    (month, key)
+                    """UPDATE weapon_skin_stock
+                       SET sold_count=1, restock_at=?, edition_counter=?
+                       WHERE month_key='limited-v1' AND skin_key=?""",
+                    (now + 16 * 86400, edition_no, key)
                 )
                 conn.commit()
 
         except Exception:
             log.exception("skin purchase database transaction failed")
+            try:
+                conn.rollback()
+            except Exception:
+                pass
             bot.answer_callback_query(
                 call.id, "خرید انجام نشد؛ دوباره تلاش کن.", show_alert=True
             )
