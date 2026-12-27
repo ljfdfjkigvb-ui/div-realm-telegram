@@ -55,6 +55,7 @@ CARD_OWNER = os.getenv("CARD_OWNER", "").strip()
 GEM_PACKAGE = 1000
 GEM_PRICE_TOMAN = 50000
 GEM_TO_SOULS = 100000
+REFERRAL_REWARD_GEMS = 2000
 
 ATTACK_COOLDOWN = 14
 MIN_DAMAGE = 10
@@ -694,24 +695,39 @@ def save_pending_referral(user, payload):
 
 
 def register_new_player_referral(user):
-    """Create the player and count a referral only for a genuinely new account."""
+    """Register a genuinely new player and atomically reward their inviter."""
     with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+
         existing = conn.execute(
             "SELECT 1 FROM players WHERE user_id=?", (user.id,)
         ).fetchone()
 
-    if existing:
-        with closing(db()) as conn:
-            conn.execute("DELETE FROM pending_referrals WHERE user_id=?", (user.id,))
+        if existing:
+            conn.execute(
+                "DELETE FROM pending_referrals WHERE user_id=?", (user.id,)
+            )
             conn.commit()
-        get_player(user)
-        return
+            get_player(user)
+            return
 
-    get_player(user)
+        now = time.time()
+        conn.execute("""
+            INSERT INTO players (
+                user_id, username, first_name, souls,
+                hp, max_hp, land_plots, active_at
+            )
+            VALUES (?, ?, ?, 100000, 100, 100, 1, ?)
+        """, (
+            user.id,
+            user.username or "",
+            user.first_name or "بازیکن",
+            now
+        ))
 
-    with closing(db()) as conn:
         pending = conn.execute(
-            "SELECT inviter_id FROM pending_referrals WHERE user_id=?", (user.id,)
+            "SELECT inviter_id FROM pending_referrals WHERE user_id=?",
+            (user.id,)
         ).fetchone()
 
         if pending:
@@ -721,14 +737,22 @@ def register_new_player_referral(user):
             ).fetchone()
 
             if inviter_exists and inviter_id != user.id:
-                conn.execute(
-                    "INSERT OR IGNORE INTO player_referrals(invitee_id,inviter_id,created_at) VALUES(?,?,?)",
-                    (user.id, inviter_id, time.time())
+                inserted = conn.execute(
+                    "INSERT OR IGNORE INTO player_referrals"
+                    "(invitee_id, inviter_id, created_at) VALUES (?, ?, ?)",
+                    (user.id, inviter_id, now)
                 )
 
-        conn.execute("DELETE FROM pending_referrals WHERE user_id=?", (user.id,))
-        conn.commit()
+                if inserted.rowcount == 1:
+                    conn.execute(
+                        "UPDATE players SET gems=gems+? WHERE user_id=?",
+                        (REFERRAL_REWARD_GEMS, inviter_id)
+                    )
 
+        conn.execute(
+            "DELETE FROM pending_referrals WHERE user_id=?", (user.id,)
+        )
+        conn.commit()
 
 def get_player(user, conn=None):
     own = conn is None
@@ -1449,11 +1473,9 @@ def main_menu_callback(call):
 
         lines.extend([
             "",
-            "🎖 <b>جوایز مسابقه ۷ روزه</b>",
-            "🥇 ۲۰٬۰۰۰ جم | 🥈 ۱۵٬۰۰۰ جم | 🥉 ۱۰٬۰۰۰ جم",
-            "رتبه چهارم: ۷٬۰۰۰ جم | رتبه پنجم: ۵٬۰۰۰ جم",
-            "",
-            "جوایز پس از پایان مسابقه و بررسی دعوت‌ها تأیید می‌شن."
+            f"💎 <b>جایزه هر دعوت موفق: {fmt_num(REFERRAL_REWARD_GEMS)} جم</b>",
+            "🎁 با ثبت‌نام هر بازیکن جدید از لینک تو و عضویت در کانال، جایزه خودکار واریز می‌شه.",
+            "⚠️ حساب‌های قدیمی و دعوت‌های تکراری شامل جایزه نیستند."
         ])
         ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
 
