@@ -69,11 +69,11 @@ VAULT_STEP = 100
 LEVEL_SOULS = 400
 WEAPONS = {
     "خنجر زنگ‌زده": {"price": 0, "currency": "souls", "damage": (10, 20), "emoji": "🗡", "ammo": 0, "ammo_price": 0, "image": "weapons/dagger.jpg", "description": "سلاح آغازین؛ مهمات نامحدود."},
-    "تفنگ شکاری": {"price": 30000, "currency": "souls", "damage": (60, 85), "emoji": "🔫", "ammo": 1, "ammo_price": 90, "image": "weapons/shotgun.jpg", "description": "تفنگ قدرتمند برای شروع نبردهای جدی."},
-    "تفنگ جنگی": {"price": 70000, "currency": "souls", "damage": (85, 115), "emoji": "🎯", "ammo": 1, "ammo_price": 130, "image": "weapons/rifle.jpg", "description": "تفنگ جنگی با دقت و قدرت بیشتر."},
-    "تفنگ سنگین": {"price": 150000, "currency": "souls", "damage": (115, 150), "emoji": "💥", "ammo": 1, "ammo_price": 180, "image": "weapons/heavy_gun.jpg", "description": "سلاح سنگین برای واردکردن آسیب بالا."},
-    "تفنگ اژدها": {"price": 1000, "currency": "gems", "damage": (160, 210), "emoji": "🐉", "ammo": 1, "ammo_price": 350, "image": "weapons/dragon_gun.jpg", "description": "تفنگ افسانه‌ای با قدرت اژدها."},
-    "تفنگ پادشاه دیو": {"price": 1700, "currency": "gems", "damage": (220, 280), "emoji": "👑", "ammo": 1, "ammo_price": 600, "image": "weapons/demon_king_gun.jpg", "description": "قوی‌ترین سلاح قلمرو دیو."},
+    "تفنگ شکاری": {"price": 30000, "currency": "souls", "damage": (35, 50), "emoji": "🔫", "ammo": 1, "ammo_price": 90, "image": "weapons/shotgun.jpg", "description": "تفنگ قدرتمند برای شروع نبردهای جدی."},
+    "تفنگ جنگی": {"price": 70000, "currency": "souls", "damage": (45, 65), "emoji": "🎯", "ammo": 1, "ammo_price": 130, "image": "weapons/rifle.jpg", "description": "تفنگ جنگی با دقت و قدرت بیشتر."},
+    "تفنگ سنگین": {"price": 150000, "currency": "souls", "damage": (60, 80), "emoji": "💥", "ammo": 1, "ammo_price": 180, "image": "weapons/heavy_gun.jpg", "description": "سلاح سنگین برای واردکردن آسیب بالا."},
+    "تفنگ اژدها": {"price": 1000, "currency": "gems", "damage": (80, 105), "emoji": "🐉", "ammo": 1, "ammo_price": 350, "image": "weapons/dragon_gun.jpg", "description": "تفنگ افسانه‌ای با قدرت اژدها."},
+    "تفنگ پادشاه دیو": {"price": 1700, "currency": "gems", "damage": (110, 140), "emoji": "👑", "ammo": 1, "ammo_price": 600, "image": "weapons/demon_king_gun.jpg", "description": "قوی‌ترین سلاح قلمرو دیو."},
 }
 
 # Legacy weapons remain recognized so existing players do not lose their equipment.
