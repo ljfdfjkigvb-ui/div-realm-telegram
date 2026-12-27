@@ -4365,7 +4365,19 @@ def use_heal(message):
         bot.reply_to(message, "💚 جانت کامله و نیازی به هیل نداری.")
         return
     if row["heals"] <= 0:
-        bot.reply_to(message, "🩸 بسته هیل نداری. پس از زمان بازیابی دوباره شارژ می‌شود.")
+        elapsed = int(time.time() - float(row["last_healed"] or time.time()))
+        seconds_left = max(0, HEAL_REFILL_SECONDS - elapsed)
+        minutes, seconds = divmod(seconds_left, 60)
+        wait_text = f"{minutes} دقیقه و {seconds} ثانیه" if minutes else f"{seconds} ثانیه"
+        bot.reply_to(
+            message,
+            "🧰 <b>جعبه کمک‌های اولیه</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🩸 جعبه‌ای برای درمان باقی نمانده!\n"
+            "📦 موجودی: <b>۰ از ۱۰</b>\n"
+            f"⏳ شارژ مجدد: <b>{wait_text} دیگر</b>\n"
+            "━━━━━━━━━━━━━━━━━━"
+        )
         return
     new_hp = min(int(row["max_hp"]), int(row["hp"]) + HEAL_AMOUNT)
     with closing(db()) as conn:
