@@ -884,6 +884,15 @@ def profile_text(row):
     filled = int(percent / 5)
     progress_bar = "🟨" * filled + "⬛" * (20 - filled)
     remaining = max(0, LEVEL_SOULS - progress)
+    death_time = float(row["death_time"] or 0)
+    if int(row["hp"]) <= 0 or death_time:
+        seconds_left = max(
+            0, REVIVE_SECONDS - int(time.time() - death_time)
+        ) if death_time else REVIVE_SECONDS
+        minutes_left = (seconds_left + 59) // 60
+        life_status = f"🔴 وضعیت: <b>مرده</b> | ⏳ احیا تا <b>{minutes_left} دقیقه دیگر</b>\n"
+    else:
+        life_status = "🟢 وضعیت: <b>زنده</b>\n"
 
     return (
         "👹 <b>شناسنامه جنگجوی دیو</b> 👹\n"
@@ -895,7 +904,8 @@ def profile_text(row):
         f"✨ پیشرفت: <b>{percent}٪</b>  |  <b>{fmt_num(progress)}/{fmt_num(LEVEL_SOULS)}</b> روح\n"
         f"⚡ تا سطح بعد: <b>{fmt_num(remaining)}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"💚 جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
+        + life_status
+        + f"💚 جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
         f"🩸 هیل: <b>{row['heals']}</b>\n"
         f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
         f"🛡 زره: <b>{escape(row['armor'])}</b>\n"
@@ -906,8 +916,6 @@ def profile_text(row):
         f"👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
         f"🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
         f"💎 جم: <b>{fmt_num(row['gems'])}</b>\n"
-        f"🎯 تعداد شلیک: <b>{fmt_num(row['shots'])}</b>\n"
-        f"🏆 پیروزی: <b>{fmt_num(row['wins'])}</b>\n"
         "━━━━━━━━━━━━━━━━━━"
     )
 
