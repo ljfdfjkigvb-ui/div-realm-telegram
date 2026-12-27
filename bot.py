@@ -878,12 +878,23 @@ def safe_name(row):
 
 
 def profile_text(row):
+    level = int(row["level"])
+    progress = max(0, min(int(row["level_souls"]), LEVEL_SOULS))
+    percent = int(progress * 100 / LEVEL_SOULS) if LEVEL_SOULS else 0
+    filled = int(percent / 5)
+    progress_bar = "🟨" * filled + "⬛" * (20 - filled)
+    remaining = max(0, LEVEL_SOULS - progress)
+
     return (
-        "👹 <b>شناسنامه جنگجوی دیو</b>\n"
+        "👹 <b>شناسنامه جنگجوی دیو</b> 👹\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"👤 نام: <b>{escape((row['first_name'] or 'بازیکن').strip())}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"⭐ سطح: <b>{row['level']}</b>  |  ✨ پیشرفت لول: <b>{fmt_num(row['level_souls'])}/{LEVEL_SOULS}</b> روح\n"
+        f"👑 <b>سطح {level}</b>\n"
+        f"<code>{progress_bar}</code>\n"
+        f"✨ پیشرفت: <b>{percent}٪</b>  |  <b>{fmt_num(progress)}/{fmt_num(LEVEL_SOULS)}</b> روح\n"
+        f"⚡ تا سطح بعد: <b>{fmt_num(remaining)}</b> روح\n"
+        "━━━━━━━━━━━━━━━━━━\n"
         f"❤️ جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
         f"🩸 هیل: <b>{row['heals']}</b>\n"
         f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
@@ -1625,7 +1636,15 @@ def handle_attack(message):
     if new_hp <= 0:
         text += f"\n💀 هدف شکست خورد و تا ۵ دقیقه دیگر احیا می‌شود."
     if gained_levels:
-        text += f"\n\n🎉 تبریک! {gained_levels} سطح ارتقا گرفتی. سطح فعلی: {a['level'] + gained_levels}"
+        final_level = a["level"] + gained_levels
+        text += (
+            "\n\n👑 <b>⚜️ ارتقای باشکوه سطح ⚜️</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            f"🎉 تبریک جنگجوی دیو! <b>{gained_levels}</b> سطح ارتقا گرفتی.\n"
+            f"🏆 سطح جدید: <b>{final_level}</b>\n"
+            "🔥 قدرتت در قلمرو دیو بیشتر شد!\n"
+            "━━━━━━━━━━━━━━━━━━"
+        )
     bot.reply_to(message, text)
 
 
