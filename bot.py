@@ -1449,7 +1449,7 @@ def main_menu_callback(call):
             "",
             "جوایز پس از پایان مسابقه و بررسی دعوت‌ها تأیید می‌شن."
         ])
-        ui_send_text(chat_id, "\\n".join(lines), reply_markup=back_keyboard())
+        ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
 
     elif action == "inventory":
         nav_save(chat_id, user.id, "section:inventory")
@@ -1546,7 +1546,7 @@ def handle_attack(message):
             skin_report_line = (
                 f"🎨 اسکین فعال: <b>{escape(skin_spec['name'])}</b>\n"
                 f"🏷️ نسخه: <b>#{skin_edition}</b> · "
-                f"افزایش قدرت: <b>+{skin_spec['bonus']}%</b>\\n"
+                f"افزایش قدرت: <b>+{skin_spec['bonus']}%</b>\n"
             )
 
     soldier_damage = 0
@@ -1922,8 +1922,8 @@ def text_router(message):
             )
             bot.reply_to(
                 message,
-                "عبارت جدیدت آماده است:\\n"
-                f"<code>{escape(phrase)}</code>\\n\\n"
+                "عبارت جدیدت آماده است:\n"
+                f"<code>{escape(phrase)}</code>\n\n"
                 "با تأیید، این عبارت فعال و عبارت قبلی جایگزین می‌شود.",
                 reply_markup=kb
             )
@@ -2380,7 +2380,7 @@ def skin_menu(chat_id, uid):
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
     send_owned_message(
         chat_id, uid,
-        "🎨 <b>فروشگاه اسکین تفنگ‌ها</b>\\nبرای دیدن هفت اسکین هر تفنگ انتخابش کن.",
+        "🎨 <b>فروشگاه اسکین تفنگ‌ها</b>\nبرای دیدن هفت اسکین هر تفنگ انتخابش کن.",
         reply_markup=kb
     )
 
@@ -2398,7 +2398,7 @@ def skin_gun_page(chat_id, uid, weapon_index):
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
     send_owned_message(
         chat_id, uid,
-        f"🔫 <b>{escape(weapon)}</b>\\nهفت اسکین اختصاصی این تفنگ:",
+        f"🔫 <b>{escape(weapon)}</b>\nهفت اسکین اختصاصی این تفنگ:",
         reply_markup=kb
     )
 
@@ -2440,7 +2440,7 @@ def skin_mine_page(chat_id, uid):
 
     kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
-    send_owned_message(chat_id, uid, "\\n".join(lines), reply_markup=kb)
+    send_owned_message(chat_id, uid, "\n".join(lines), reply_markup=kb)
 
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
@@ -2474,9 +2474,9 @@ def show_crop_detail(chat_id, uid, crop_key):
     ))
 
     caption = (
-        f"{crop['emoji']} <b>{crop['name']}</b>\\n"
-        f"⏳ زمان رشد: {crop['hours']} ساعت\\n"
-        f"🍖 محصول: {crop['yield']} غذا\\n"
+        f"{crop['emoji']} <b>{crop['name']}</b>\n"
+        f"⏳ زمان رشد: {crop['hours']} ساعت\n"
+        f"🍖 محصول: {crop['yield']} غذا\n"
         f"🌱 هزینه بذر: {crop['seed_price']} روح"
     )
     send_asset_card(chat_id, crop["image"], caption, kb, uid)
@@ -2543,9 +2543,9 @@ def show_soldier_detail(chat_id, uid, soldier_key):
     ))
 
     caption = (
-        f"🪖 <b>{spec['name']}</b>\\n"
-        f"💥 دمیج در هر حمله: {spec['damage'][0]} تا {spec['damage'][1]}\\n"
-        f"🍖 مصرف غذا در هر ۱۲ ساعت: {spec['food']} واحد\\n"
+        f"🪖 <b>{spec['name']}</b>\n"
+        f"💥 دمیج در هر حمله: {spec['damage'][0]} تا {spec['damage'][1]}\n"
+        f"🍖 مصرف غذا در هر ۱۲ ساعت: {spec['food']} واحد\n"
         f"💰 قیمت: {fmt_num(spec['price'])} {cur}"
     )
     send_asset_card(chat_id, spec["image"], caption, kb, uid)
@@ -2561,7 +2561,7 @@ def show_land_detail(chat_id, uid):
     ))
     send_asset_card(
         chat_id, "lands/royal_farm.jpg",
-        "🌱 <b>زمین کشاورزی قلمرو دیو</b>\\n"
+        "🌱 <b>زمین کشاورزی قلمرو دیو</b>\n"
         "هر بازیکن یک قطعه زمین رایگان دارد؛ "
         "زمین‌های بیشتر با روح خریداری می‌شوند.",
         kb, uid
@@ -2576,9 +2576,9 @@ def show_soldier_manage(chat_id, uid):
         ).fetchall()
     kb = types.InlineKeyboardMarkup(row_width=1)
     if not units:
-        caption = "🪖 <b>مدیریت سربازها</b>\\nهنوز سربازی نداری."
+        caption = "🪖 <b>مدیریت سربازها</b>\nهنوز سربازی نداری."
     else:
-        caption = f"🪖 <b>مدیریت سربازها</b>\\nتعداد: {len(units)} از ۵\\nبرای حذف، سرباز موردنظر را انتخاب کن:"
+        caption = f"🪖 <b>مدیریت سربازها</b>\nتعداد: {len(units)} از ۵\nبرای حذف، سرباز موردنظر را انتخاب کن:"
         for unit in units:
             spec = SOLDIER_TYPES.get(unit["soldier_type"], SOLDIER_TYPES["infantry"])
             kb.add(types.InlineKeyboardButton(
@@ -2624,10 +2624,10 @@ def show_food_detail(chat_id, uid):
     else:
         lines.append("همهٔ سربازها فعلاً سیر هستند.")
     caption = (
-        "🍖 <b>آذوقه سربازها</b>\\n"
-        f"غذای انبار: <b>{food}</b>\\n"
-        "هر سرباز هر ۱۲ ساعت غذا می‌خواهد و پس از ۴۸ ساعت بی‌غذایی فرار می‌کند.\\n\\n"
-        + "\\n".join(lines)
+        "🍖 <b>آذوقه سربازها</b>\n"
+        f"غذای انبار: <b>{food}</b>\n"
+        "هر سرباز هر ۱۲ ساعت غذا می‌خواهد و پس از ۴۸ ساعت بی‌غذایی فرار می‌کند.\n\n"
+        + "\n".join(lines)
     )
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به پادگان", callback_data="section:soldiers"))
     send_asset_card(chat_id, "food/food_pack.jpg", caption, kb, uid)
@@ -2959,10 +2959,10 @@ def show_skin_detail(chat_id, uid, key):
     ))
 
     caption = (
-        f"🎨 <b>{item['name']}</b>\\n"
-        f"🔫 تفنگ: {item['weapon']}\\n"
-        f"💥 افزایش دمیج: +{item['bonus']}%\\n"
-        f"💎 قیمت: {item['price']:,} جم\\n"
+        f"🎨 <b>{item['name']}</b>\n"
+        f"🔫 تفنگ: {item['weapon']}\n"
+        f"💥 افزایش دمیج: +{item['bonus']}%\n"
+        f"💎 قیمت: {item['price']:,} جم\n"
         f"{stock_text}"
     )
     send_asset_card(chat_id, item["image"], caption, kb, uid)
@@ -2986,9 +2986,9 @@ def show_weapon_detail(chat_id, uid, weapon):
     ))
 
     caption = (
-        f"{info['emoji']} <b>{escape(weapon)}</b>\\n"
-        f"💥 دمیج: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\\n"
-        f"🎯 مهمات: {'نامحدود' if not info['ammo'] else 'مصرفی'}\\n"
+        f"{info['emoji']} <b>{escape(weapon)}</b>\n"
+        f"💥 دمیج: <b>{info['damage'][0]} تا {info['damage'][1]}</b>\n"
+        f"🎯 مهمات: {'نامحدود' if not info['ammo'] else 'مصرفی'}\n"
         f"{escape(info['description'])}"
     )
     send_asset_card(chat_id, info["image"], caption, kb, uid)
@@ -3383,9 +3383,9 @@ def show_animal_missions(chat_id, uid):
 
     sent = ui_send_text(
         chat_id,
-        "🧭 <b>مأموریت‌های حیوانات</b>\\n\\n"
+        "🧭 <b>مأموریت‌های حیوانات</b>\n\n"
         "یک مأموریت انتخاب کن. پس از شروع، امکان لغو آن وجود ندارد "
-        "و زمان مأموریت حتی هنگام آفلاین بودن تو ادامه دارد.\\n\\n"
+        "و زمان مأموریت حتی هنگام آفلاین بودن تو ادامه دارد.\n\n"
         "⚠️ مأموریت افسانه‌ای فقط برای بازیکنان سطح ۸۰ به بالا است.",
         reply_markup=kb
     )
@@ -3406,7 +3406,7 @@ def show_animal_defense(chat_id, uid):
 
     if not animal or animal["species"] not in ANIMAL_DATA:
         body = (
-            "🛡️ <b>وضعیت دفاع حیوان</b>\\n\\n"
+            "🛡️ <b>وضعیت دفاع حیوان</b>\n\n"
             "هنوز حیوانی نداری. ابتدا از بخش مأموریت‌ها حیوان به‌دست بیاور."
         )
     else:
@@ -3418,12 +3418,12 @@ def show_animal_defense(chat_id, uid):
         total_defense = animal_defense(species, level)
 
         body = (
-            "🛡️ <b>وضعیت دفاع حیوان</b>\\n\\n"
-            f"🐾 حیوان: <b>{escape(info[0])}</b>\\n"
-            f"⭐ سطح: <b>{level}/{ANIMAL_MAX_LEVEL}</b>\\n"
-            f"🛡️ دفاع پایه: <b>{base_defense}%</b>\\n"
-            f"⬆️ افزایش ارتقاها: <b>+{upgrade_bonus}%</b>\\n"
-            f"🔰 دفاع نهایی: <b>{total_defense}%</b>\\n\\n"
+            "🛡️ <b>وضعیت دفاع حیوان</b>\n\n"
+            f"🐾 حیوان: <b>{escape(info[0])}</b>\n"
+            f"⭐ سطح: <b>{level}/{ANIMAL_MAX_LEVEL}</b>\n"
+            f"🛡️ دفاع پایه: <b>{base_defense}%</b>\n"
+            f"⬆️ افزایش ارتقاها: <b>+{upgrade_bonus}%</b>\n"
+            f"🔰 دفاع نهایی: <b>{total_defense}%</b>\n\n"
             "این مقدار از آسیب حملهٔ دریافتی کم می‌کند؛ حیوان مدافع ضدحمله نمی‌زند."
         )
 
@@ -3684,10 +3684,10 @@ def expansion_callback(call):
             try:
                 bot.send_message(
                     uid,
-                    "🔐 <b>تنظیم عبارت حمله</b>\\n\\n"
-                    "عبارت دلخواهت را بفرست. طول آن باید ۳ تا ۳۰ کاراکتر باشد.\\n"
-                    "عبارت باید بین بازیکنان یکتا باشد.\\n"
-                    "عبارت قبلی تا زمان تأیید عبارت جدید فعال می‌ماند.\\n\\n"
+                    "🔐 <b>تنظیم عبارت حمله</b>\n\n"
+                    "عبارت دلخواهت را بفرست. طول آن باید ۳ تا ۳۰ کاراکتر باشد.\n"
+                    "عبارت باید بین بازیکنان یکتا باشد.\n"
+                    "عبارت قبلی تا زمان تأیید عبارت جدید فعال می‌ماند.\n\n"
                     "برای انصراف، /cancel را بفرست."
                 )
             except Exception:
@@ -3768,7 +3768,7 @@ def expansion_callback(call):
 
                 bot.answer_callback_query(call.id, "عبارت حمله فعال شد.")
                 bot.edit_message_text(
-                    "✅ عبارت حمله با موفقیت فعال شد:\\n"
+                    "✅ عبارت حمله با موفقیت فعال شد:\n"
                     f"<code>{escape(phrase)}</code>",
                     call.message.chat.id,
                     call.message.message_id
@@ -4297,7 +4297,7 @@ def show_collectible_detail(chat_id, uid, kind, key):
     ))
 
     art = ASSET_DIR / "collectibles" / (key + ".jpg")
-    caption = f"<b>{name}</b>\\nکمیابی: {rarity}\\nقیمت: {fmt_num(price)} {cur}"
+    caption = f"<b>{name}</b>\nکمیابی: {rarity}\nقیمت: {fmt_num(price)} {cur}"
 
     sent = ui_send_text(chat_id, caption, reply_markup=kb)
 
@@ -4343,7 +4343,7 @@ def show_collection_page(chat_id, uid):
         if item:
             lines.append(("👹 " if row["kind"] == "demon" else "🌑 ") + item[0])
 
-    message_text = "\\n".join(lines) if len(lines) > 2 else "هنوز آیتمی در کلکسیونت نداری."
+    message_text = "\n".join(lines) if len(lines) > 2 else "هنوز آیتمی در کلکسیونت نداری."
     kb = types.InlineKeyboardMarkup()
     kb.add(types.InlineKeyboardButton(
         "🔙 بازگشت به صفحه قبل", callback_data="nav:back"
