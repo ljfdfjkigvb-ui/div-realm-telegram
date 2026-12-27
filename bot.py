@@ -813,7 +813,7 @@ def main_keyboard(chat_type="private"):
                types.InlineKeyboardButton("🏦 خزانه", callback_data="menu:vault"))
         kb.add(types.InlineKeyboardButton("💎 خرید جم", callback_data="menu:gems"),
                types.InlineKeyboardButton("⚔️ فروشگاه اسلحه", callback_data="menu:shop"))
-        kb.add(types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health"),
+        kb.add(types.InlineKeyboardButton("💚 ارتقای سلامتی", callback_data="section:health"),
                types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🌾 زمین کشاورزی", callback_data="section:farm"))
         kb.add(types.InlineKeyboardButton("🎨 اسکین اسلحه", callback_data="skin:menu"))
@@ -895,7 +895,7 @@ def profile_text(row):
         f"✨ پیشرفت: <b>{percent}٪</b>  |  <b>{fmt_num(progress)}/{fmt_num(LEVEL_SOULS)}</b> روح\n"
         f"⚡ تا سطح بعد: <b>{fmt_num(remaining)}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"❤️ جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
+        f"💚 جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
         f"🩸 هیل: <b>{row['heals']}</b>\n"
         f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
         f"🛡 زره: <b>{escape(row['armor'])}</b>\n"
@@ -990,7 +990,7 @@ def show_help(chat_id):
         "🌱 در زمین گندم (۶ساعت)، سبزیجات (۱۲ساعت) و ذرت (۱۸ساعت) بکار و برداشت کن.\n"
         "🪖 سربازها هر ۱۲ ساعت غذا مصرف می‌کنند؛ ۴۸ ساعت بی‌غذایی باعث فرارشان می‌شود.\n"
         "🏰 ساخت قبیله: دیو قبیله ساخت نام | معاون: ریپلای + دیو معاون | جنگ: ریپلای به عضو رقیب + دیو جنگ قبیله.\n"
-        "❤️ حداکثر جان را تا ۴۰۰ ارتقا بده؛ مراحل اولیه با روح و مراحل بالاتر با جم.\n"
+        "💚 حداکثر جان را تا ۴۰۰ ارتقا بده؛ مراحل اولیه با روح و مراحل بالاتر با جم.\n"
         "🩸 هیل، ۳۰ جان اضافه می‌کند.\n"
         "💎 بسته خرید: ۱۰۰۰ جم = ۵۰٬۰۰۰ تومان\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -1377,9 +1377,16 @@ def buy_weapon(call, weapon):
         conn.execute(f"UPDATE players SET {field}={field}-?, weapon=?, ammo=0 WHERE user_id=?", (info["price"], weapon, user.id))
         conn.commit()
         balance = int(row[field]) - int(info["price"])
-    bot.answer_callback_query(call.id, "سلاح خریداری و تجهیز شد!")
+    bot.answer_callback_query(call.id, "⚔️ سلاح با موفقیت تجهیز شد!")
     nav_save(call.message.chat.id, user.id, "section:shop", push=False)
-    bot.send_message(call.message.chat.id, f"✅ <b>{escape(weapon)}</b> تجهیز شد.\nموجودی باقی‌مانده: <b>{fmt_num(balance)} {'جم' if currency == 'gems' else 'روح'}</b>", reply_markup=shop_keyboard())
+    bot.send_message(
+        call.message.chat.id,
+        game_header("⚔️ سلاح جدید تجهیز شد", "قدرت جنگی تو ارتقا پیدا کرد!")
+        + f"🗡️ سلاح: <b>{escape(weapon)}</b>\n"
+        + f"💰 موجودی باقی‌مانده: <b>{fmt_num(balance)} {'جم' if currency == 'gems' else 'روح'}</b>\n"
+        + "━━━━━━━━━━━━━━━━━━",
+        reply_markup=shop_keyboard()
+    )
 
 
 def begin_purchase_for_user(chat_id, user):
@@ -1411,7 +1418,7 @@ def send_shop_hub(chat_id, user_id):
     )
     kb.add(
         types.InlineKeyboardButton("🌾 زمین و محصولات", callback_data="section:farm"),
-        types.InlineKeyboardButton("❤️ ارتقای سلامتی", callback_data="section:health")
+        types.InlineKeyboardButton("💚 ارتقای سلامتی", callback_data="section:health")
     )
     kb.add(types.InlineKeyboardButton("🛡 زره‌ها", callback_data="section:armor"))
     kb.add(
@@ -1620,17 +1627,22 @@ def handle_attack(message):
             conn.execute("UPDATE players SET level=level+?, level_souls=level_souls-? WHERE user_id=?", (gained_levels, gained_levels * LEVEL_SOULS, attacker.id))
         conn.commit()
     text = (
-        "⚔️ <b>گزارش نبرد قلمرو دیو</b>\n"
+        "👑 <b>⚔️ گزارش نبرد قلمرو دیو ⚔️</b> 👑\n"
         "━━━━━━━━━━━━━━━━━━\n"
+        "🔥 <b>اطلاعات نبرد</b>\n"
         f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
         f"🎯 هدف: <b>{safe_name(t)}</b>\n"
-        f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
+        f"🗡️ سلاح: <b>{escape(a['weapon'])}</b>\n"
         f"{skin_report_line}"
-        f"🪖 دمیج سربازها: <b>{soldier_damage}</b>\n"
-        f"💥 دمیج واردشده: <b>{damage}</b>\n"
-        f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{t['max_hp']}</b>\n"
-        f"👻 پاداش دمیج: <b>+{fmt_num(reward)} روح</b>\n"
-        f"💰 غارت از کیف پول هدف: <b>{fmt_num(loot)} روح</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "💥 <b>نتیجه حمله</b>\n"
+        f"🪖 آسیب سربازها: <b>{soldier_damage}</b>\n"
+        f"💢 آسیب واردشده: <b>{damage}</b>\n"
+        f"💚 جان باقی‌مانده هدف: <b>{new_hp}/{t['max_hp']}</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        "🎁 <b>غنیمت نبرد</b>\n"
+        f"👻 پاداش آسیب: <b>+{fmt_num(reward)} روح</b>\n"
+        f"💰 غارت کیف پول: <b>{fmt_num(loot)} روح</b>\n"
         "━━━━━━━━━━━━━━━━━━"
     )
     if new_hp <= 0:
@@ -1817,17 +1829,22 @@ def handle_animal_attack(message):
 
         animal_name = ANIMAL_DATA[own_animal["species"]][0]
         report = (
-            "👹 <b>گزارش نبرد حیوانات قلمرو دیو</b>\n"
+            "👑 <b>🐉 نبرد حیوانات قلمرو دیو 🐉</b> 👑\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            f"⚔️ مهاجم: <b>{safe_name(a)}</b>\n"
+            "⚔️ <b>طرفین نبرد</b>\n"
+            f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
             f"🐾 حیوان مهاجم: <b>{escape(animal_name)}</b>\n"
-            f"🎯 مدافع: <b>{safe_name(t)}</b>\n"
-            f"💥 قدرت ضربه: <b>{base_damage}</b>\n"
+            f"🛡 مدافع: <b>{safe_name(t)}</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "💥 <b>قدرت و دفاع</b>\n"
+            f"🔥 قدرت ضربه: <b>{base_damage}</b>\n"
             f"🛡 دفاع حیوان مدافع: <b>{defense_percent}٪</b>\n"
-            f"📉 کاهش آسیب: <b>{mitigated}</b>\n"
-            f"❤️ آسیب نهایی: <b>{damage}</b>\n"
-            f"❤️ جان باقی‌مانده: <b>{new_hp}/{t['max_hp']}</b>\n"
-            f"💰 سرقت از کیف پول: <b>{fmt_num(loot)} روح ({theft_percent}٪)</b>\n"
+            f"📉 آسیب مهارشده: <b>{mitigated}</b>\n"
+            f"💢 آسیب نهایی: <b>{damage}</b>\n"
+            f"💚 جان باقی‌مانده: <b>{new_hp}/{t['max_hp']}</b>\n"
+            "━━━━━━━━━━━━━━━━━━\n"
+            "🎁 <b>غنیمت نبرد</b>\n"
+            f"💰 سرقت کیف پول: <b>{fmt_num(loot)} روح ({theft_percent}٪)</b>\n"
             "━━━━━━━━━━━━━━━━━━"
             f"{cooldown_text}"
         )
@@ -2301,7 +2318,7 @@ SECTION_INFO = {
     "clan": ("castle.jpg", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
     "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
     "soldiers": ("soldiers/demon_lord.jpg", "🪖 <b>پادگان سربازها</b>\nسربازهای عادی با روح و سرباز افسانه‌ای با جم خریداری می‌شود."),
-    "health": ("battle.jpg", "❤️ <b>ارتقای سلامتی</b>\nحداکثر جان را تا ۴۰۰ افزایش بده؛ مراحل اول با روح و مراحل بالاتر با جم."),
+    "health": ("battle.jpg", "💚 <b>ارتقای سلامتی</b>\nحداکثر جان را تا ۴۰۰ افزایش بده؛ مراحل اول با روح و مراحل بالاتر با جم."),
     "armor": ("warehouse.jpg", "🛡 <b>بازار زره‌ها</b>\nزره مناسب انتخاب کن تا آسیب حمله دشمن کاهش پیدا کند."),
 }
 
@@ -2339,7 +2356,7 @@ def section_keyboard(section, user_id=None):
         kb.add(types.InlineKeyboardButton("🗑 مدیریت و حذف سربازها", callback_data="soldier:manage"))
         kb.add(types.InlineKeyboardButton("🍖 غذا دادن به سربازها", callback_data="food:view"))
     elif section == "health":
-        kb.add(types.InlineKeyboardButton("❤️ خرید ارتقای سلامتی", callback_data="health:upgrade"))
+        kb.add(types.InlineKeyboardButton("💚 خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
         kb.add(types.InlineKeyboardButton("🏰 روش ساخت قبیله", callback_data="clan:how"), types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
@@ -2368,7 +2385,7 @@ def send_section(chat_id, section, user_id=None):
             current = row["armor"] or "خرقه کهنه"
             caption += f"\n\n🛡 زره فعال: <b>{escape(current)}</b>\n📉 کاهش آسیب: <b>{armor_reduction(current)}٪</b>\n\nبا خرید زره جدید، زره قبلی جایگزین می‌شود."
         elif section == "health":
-            caption += f"\n\n❤️ جان فعلی: <b>{row['hp']}/{row['max_hp']}</b>"
+            caption += f"\n\n💚 جان فعلی: <b>{row['hp']}/{row['max_hp']}</b>"
             nxt = HEALTH_UPGRADES.get(int(row['max_hp']))
             if nxt:
                 next_max, currency, price = nxt
@@ -2549,8 +2566,8 @@ def plant_crop(user_id, crop_key, chat_id, callback=None):
         conn.execute("UPDATE players SET souls=souls-? WHERE user_id=?", (crop['seed_price'], user_id))
         conn.execute("INSERT INTO farm_crops(user_id,crop_type,planted_at,ready_at) VALUES(?,?,?,?)", (user_id,crop_key,now,now+crop['hours']*3600))
         conn.commit()
-    if callback: bot.answer_callback_query(callback.id, "بذر کاشته شد؛ بعد از زمان رشد برداشت کن.")
-    else: bot.send_message(chat_id, f"🌱 {crop['name']} کاشته شد و {crop['hours']} ساعت دیگر آماده می‌شود.")
+    if callback: bot.answer_callback_query(callback.id, "🌱 بذر با موفقیت کاشته شد! پس از پایان زمان رشد، محصول آمادهٔ برداشت است. ✨")
+    else: bot.send_message(chat_id, f"🌱 <b>{crop['name']}</b> با موفقیت کاشته شد! ✨\n⏳ زمان آماده‌شدن: <b>{crop['hours']} ساعت</b>")
     nav_save(chat_id, user_id, "section:farm", push=False)
     send_section(chat_id, "farm", user_id)
 
@@ -2560,15 +2577,15 @@ def harvest_crops(user_id, chat_id, callback=None):
     with closing(db()) as conn:
         rows = conn.execute("SELECT * FROM farm_crops WHERE user_id=? AND ready_at<=?", (user_id,now)).fetchall()
         if not rows:
-            if callback: bot.answer_callback_query(callback.id, "هنوز محصولی آماده برداشت نیست.", show_alert=True)
-            else: bot.send_message(chat_id, "هنوز محصولی آماده برداشت نیست.")
+            if callback: bot.answer_callback_query(callback.id, "🍃 هنوز محصولی آمادهٔ برداشت نیست؛ کمی صبر کن!", show_alert=True)
+            else: bot.send_message(chat_id, "🍃 هنوز محصولی آمادهٔ برداشت نیست؛ کمی صبر کن!")
             return
         total = sum(CROPS[r['crop_type']]['yield'] for r in rows)
         conn.executemany("DELETE FROM farm_crops WHERE id=?", [(r['id'],) for r in rows])
         conn.execute("UPDATE players SET food=food+? WHERE user_id=?", (total,user_id))
         conn.commit()
-    if callback: bot.answer_callback_query(callback.id, f"{total} غذا برداشت شد!")
-    else: bot.send_message(chat_id, f"🌾 برداشت انجام شد؛ {total} غذا به انبار اضافه شد.")
+    if callback: bot.answer_callback_query(callback.id, f"🌾 برداشت موفق بود! ✨ {total} واحد غذا به انبار اضافه شد.")
+    else: bot.send_message(chat_id, f"🌾 <b>برداشت با موفقیت انجام شد!</b> ✨\n🍖 مقدار غذای دریافتی: <b>{total}</b> واحد")
     nav_save(chat_id, user_id, "section:farm", push=False)
     send_section(chat_id, "farm", user_id)
 
@@ -2723,7 +2740,7 @@ def feed_soldiers(uid, chat_id, callback, unit_id=None):
             [(now, soldier_id, uid) for soldier_id in due]
         )
         conn.commit()
-    bot.answer_callback_query(callback.id, f"به {len(due)} سرباز غذا داده شد؛ {cost} غذا مصرف شد.")
+    bot.answer_callback_query(callback.id, f"🍖 به {len(due)} سرباز غذا رسید! 💪\n📦 غذای مصرف‌شده: {cost} واحد")
     show_food_detail(chat_id, uid)
 
 
@@ -2741,7 +2758,7 @@ def delete_soldier(uid, soldier_id, chat_id, callback):
             )
         conn.commit()
     if cur.rowcount:
-        bot.answer_callback_query(callback.id, "سرباز حذف شد.")
+        bot.answer_callback_query(callback.id, "🗑 سرباز با موفقیت از ارتش خارج شد.")
     else:
         bot.answer_callback_query(callback.id, "این سرباز پیدا نشد.", show_alert=True)
     show_soldier_manage(chat_id, uid)
@@ -2793,7 +2810,7 @@ def buy_soldier(user_id, soldier_key, chat_id, callback=None):
         )
         conn.commit()
     if callback:
-        bot.answer_callback_query(callback.id, "سرباز استخدام شد!")
+        bot.answer_callback_query(callback.id, "🪖 سرباز با موفقیت استخدام شد!")
     nav_save(chat_id, user_id, "section:soldiers", push=False)
     send_section(chat_id, "soldiers", user_id)
 
@@ -3154,7 +3171,7 @@ def skin_callback(call, data, uid):
             )
             return
 
-        bot.answer_callback_query(call.id, "اسکین خریداری شد!")
+        bot.answer_callback_query(call.id, "🎉 اسکین کمیاب با موفقیت به کلکسیونت اضافه شد!")
         skin_mine_page(call.message.chat.id, uid)
         return
 
@@ -3306,7 +3323,7 @@ def start_animal_mission(call, difficulty):
         )
         return
 
-    bot.answer_callback_query(call.id, "مأموریت شروع شد!")
+    bot.answer_callback_query(call.id, "🧭 مأموریت با موفقیت آغاز شد!")
     nav_save(call.message.chat.id, uid, "animal:home", push=False)
     show_animal_home(call.message.chat.id, uid)
 
@@ -3359,20 +3376,32 @@ def process_animal_missions():
                     if owned:
                         status = "awaiting_replace"
                         result = (
-                            "🎉 مأموریت موفق بود! حیوان جدید: "
-                            + ANIMAL_DATA[reward][0]
-                            + "؛ برای جایگزینی تصمیم بگیر."
+                            "👑 <b>⚜️ مأموریت با موفقیت پایان یافت ⚜️</b>\n"
+                            "━━━━━━━━━━━━━━━━━━\n"
+                            "🎉 یک حیوان جدید پیدا کردی!\n"
+                            f"🐾 حیوان: <b>{escape(ANIMAL_DATA[reward][0])}</b>\n"
+                            "🔄 برای جایگزینی حیوان فعلی تصمیم بگیر.\n"
+                            "━━━━━━━━━━━━━━━━━━"
                         )
                     else:
                         status = "ready"
                         result = (
-                            "🎉 مأموریت موفق بود! حیوان جدید: "
-                            + ANIMAL_DATA[reward][0]
-                            + "؛ آماده دریافت است."
+                            "👑 <b>⚜️ مأموریت با موفقیت پایان یافت ⚜️</b>\n"
+                            "━━━━━━━━━━━━━━━━━━\n"
+                            "🎉 گنجینهٔ قلمرو به تو لبخند زد!\n"
+                            f"🐾 حیوان تازه: <b>{escape(ANIMAL_DATA[reward][0])}</b>\n"
+                            "✨ حیوانت آماده دریافت است.\n"
+                            "━━━━━━━━━━━━━━━━━━"
                         )
                 else:
                     status = "ready"
-                    result = "🍃 مأموریت به پایان رسید، اما حیوانی پیدا نکردی."
+                    result = (
+                        "🧭 <b>پایان مأموریت</b>\n"
+                        "━━━━━━━━━━━━━━━━━━\n"
+                        "🍃 این بار حیوانی پیدا نشد.\n"
+                        "🔥 جنگجوی واقعی دوباره تلاش می‌کند!\n"
+                        "━━━━━━━━━━━━━━━━━━"
+                    )
 
                 conn.execute(
                     "UPDATE animal_missions SET status=?, reward_species=?, "
@@ -3568,7 +3597,7 @@ def show_animal_home(chat_id, uid):
 
         elif status == "awaiting_replace":
             body += (
-                "\n\n" + escape(mission["result_text"] or "حیوان جدید آماده است.")
+                "\n\n" + (mission["result_text"] or "حیوان جدید آماده است.")
                 + "\nآیا حیوان جدید جایگزین حیوان فعلی شود؟"
             )
             kb.row(
@@ -3585,14 +3614,14 @@ def show_animal_home(chat_id, uid):
         elif status == "ready":
             if mission["reward_species"] in ANIMAL_DATA:
                 body += (
-                    "\n\n" + escape(mission["result_text"] or "حیوان جدید آماده دریافت است.")
+                    "\n\n" + (mission["result_text"] or "حیوان جدید آماده دریافت است.")
                 )
                 kb.add(types.InlineKeyboardButton(
                     "🎁 دریافت حیوان",
                     callback_data=f"animal:claim:{mission_id}"
                 ))
             else:
-                body += "\n\n" + escape(
+                body += "\n\n" + (
                     mission["result_text"] or "مأموریت به پایان رسید."
                 )
                 kb.add(types.InlineKeyboardButton(
@@ -3658,7 +3687,7 @@ def buy_armor(call, key, uid):
             (spec["price"], spec["name"], uid)
         )
         conn.commit()
-    bot.answer_callback_query(call.id, f"{spec['name']} فعال شد.")
+    bot.answer_callback_query(call.id, f"🛡️ زره {spec['name']} با موفقیت فعال شد!")
     nav_save(call.message.chat.id, uid, "section:armor", push=False)
     send_section(call.message.chat.id, "armor", uid)
 
@@ -3937,7 +3966,7 @@ def expansion_callback(call):
 
                 bot.answer_callback_query(
                     call.id,
-                    f"ارتقا موفق بود! هزینه: {fmt_num(cost)} روح",
+                    f"👑 ارتقای حیوان موفق بود! هزینه: {fmt_num(cost)} روح",
                     show_alert=True
                 )
                 nav_save(
@@ -4009,7 +4038,7 @@ def expansion_callback(call):
                             "WHERE id=? AND user_id=? AND status='ready'",
                             (now, mission_id, uid)
                         )
-                        message = "حیوان جدید با موفقیت دریافت شد!"
+                        message = "🎉 حیوان جدید با شکوه به قلمروت پیوست!"
 
                     elif action == "replace":
                         if status != "awaiting_replace" or reward not in ANIMAL_DATA:
@@ -4043,7 +4072,7 @@ def expansion_callback(call):
                             "WHERE id=? AND user_id=? AND status='awaiting_replace'",
                             (now, mission_id, uid)
                         )
-                        message = "حیوان جدید جایگزین شد و از سطح ۱ شروع می‌کند."
+                        message = "🐾 حیوان جدید جایگزین شد؛ ماجراجویی‌اش را از سطح ۱ آغاز می‌کند."
 
                     elif action == "keep":
                         if status != "awaiting_replace":
@@ -4060,7 +4089,7 @@ def expansion_callback(call):
                             "WHERE id=? AND user_id=? AND status='awaiting_replace'",
                             (now, mission_id, uid)
                         )
-                        message = "حیوان قبلی حفظ شد؛ حیوان جدید دریافت نشد."
+                        message = "🛡 حیوان وفادار قبلی‌ات حفظ شد؛ جایزهٔ جدید دریافت نشد."
 
                     else:  # close
                         if status != "ready" or reward:
@@ -4213,7 +4242,7 @@ def expansion_callback(call):
                 bot.answer_callback_query(call.id,f"برای ارتقا {fmt_num(price)} {'جم' if currency=='gems' else 'روح'} لازم داری.",show_alert=True); return
             conn.execute(f"UPDATE players SET {field}={field}-?, max_hp=?, hp=MIN(max_hp+?, hp+?) WHERE user_id=?",(price,new_max,new_max-int(row['max_hp']),new_max-int(row['max_hp']),uid))
             conn.commit()
-        bot.answer_callback_query(call.id,f"حداکثر جان به {new_max} افزایش یافت!")
+        bot.answer_callback_query(call.id, f"💚 ارتقای سلامتی موفق بود؛ حداکثر جان به {new_max} رسید!")
         nav_save(call.message.chat.id, uid, "section:health", push=False)
         send_section(call.message.chat.id,"health",uid); return
     if data[0] == "land":
@@ -4272,7 +4301,7 @@ def use_heal(message):
         bot.reply_to(message, "💀 در دوران مرگ هستی؛ بعد از ۵ دقیقه احیا می‌شی.")
         return
     if row["hp"] >= int(row["max_hp"]):
-        bot.reply_to(message, "❤️ جانت کامله و نیازی به هیل نداری.")
+        bot.reply_to(message, "💚 جانت کامله و نیازی به هیل نداری.")
         return
     if row["heals"] <= 0:
         bot.reply_to(message, "🩸 بسته هیل نداری. پس از زمان بازیابی دوباره شارژ می‌شود.")
@@ -4287,7 +4316,7 @@ def use_heal(message):
     bot.reply_to(
         message,
         "🩸 <b>هیل با موفقیت استفاده شد!</b>\n"
-        f"❤️ جان: <b>{row['hp']} → {new_hp}</b>\n"
+        f"💚 جان: <b>{row['hp']} → {new_hp}</b>\n"
         f"🩸 هیل باقی‌مانده: <b>{row['heals'] - 1}</b>"
     )
 
