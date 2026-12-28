@@ -1786,7 +1786,22 @@ def main_menu_callback(call):
             )
         if not rows:
             lines.append("هنوز بازیکنی ثبت نشده است.")
-        ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
+        target = getattr(_ui_edit_context, "message", None)
+        if target is not None and (
+            getattr(target, "content_type", None) == "photo"
+            or getattr(target, "caption", None) is not None
+        ):
+            try:
+                bot.delete_message(chat_id, target.message_id)
+            except Exception:
+                pass
+            _ui_edit_context.message = None
+            try:
+                ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
+            finally:
+                _ui_edit_context.message = target
+        else:
+            ui_send_text(chat_id, "\n".join(lines), reply_markup=back_keyboard())
     elif action == "help":
         show_help(chat_id)
     elif action == "vault":
