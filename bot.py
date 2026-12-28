@@ -836,8 +836,7 @@ def refresh_player(user_id):
         now = time.time()
         updates = {}
         if row["death_time"] and now - float(row["death_time"]) >= REVIVE_SECONDS:
-            max_hp = effective_max_hp(conn, user_id, row["max_hp"])
-            updates["hp"] = max_hp
+            updates["hp"] = int(row["max_hp"] if "max_hp" in row.keys() else 100)
             updates["death_time"] = 0
         if row["heals"] <= 0 and row["last_healed"] and now - float(row["last_healed"]) >= HEAL_REFILL_SECONDS:
             updates["heals"] = 10
@@ -852,211 +851,6 @@ def refresh_player(user_id):
             row = conn.execute("SELECT * FROM players WHERE user_id=?", (user_id,)).fetchone()
         return row
 
-
-
-COMBAT_RECHARGE_SECONDS = 15 * 60 * 60
-COMBAT_CAPACITY_COSTS = (1500, 3000, 4500, 6000, 7500)
-COMBAT_STAT_NAMES = {
-    "power": "قدرت",
-    "defense": "دفاع",
-    "health": "سلامتی",
-    "speed": "سرعت",
-    "skill": "مهارت",
-}
-
-def combat_energy_state(conn, user_id, now=None):
-    now = time.time() if now is None else float(now)
-    conn.execute(
-        "INSERT OR IGNORE INTO combat_stats (user_id) VALUES (?)",
-        (user_id,)
-    )
-    conn.execute(
-        "INSERT OR IGNORE INTO combat_energy "
-        "(user_id, energy, max_energy, capacity_stage, updated_at) "
-        "VALUES (?, 1300, 1300, 0, ?)",
-        (user_id, now)
-    )
-    row = conn.execute(
-        "SELECT energy, max_energy, capacity_stage, updated_at "
-        "FROM combat_energy WHERE user_id=?",
-        (user_id,)
-    ).fetchone()
-
-    maximum = max(1, int(row["max_energy"]))
-    energy = min(maximum, max(0.0, float(row["energy"])))
-    updated = float(row["updated_at"] or now)
-
-    if now > updated and energy < maximum:
-        energy = min(
-            maximum,
-            energy + (now - updated) * maximum / COMBAT_RECHARGE_SECONDS
-        )
-
-    conn.execute(
-        "UPDATE combat_energy SET energy=?, updated_at=? WHERE user_id=?",
-        (energy, now, user_id)
-    )
-    return {
-        "energy": energy,
-        "max_energy": maximum,
-        "capacity_stage": int(row["capacity_stage"]),
-    }
-
-def get_combat_stats(conn, user_id):
-    conn.execute(
-        "INSERT OR IGNORE INTO combat_stats (user_id) VALUES (?)",
-        (user_id,)
-    )
-    row = conn.execute(
-        "SELECT power, defense, health, speed, skill "
-        "FROM combat_stats WHERE user_id=?",
-        (user_id,)
-    ).fetchone()
-    return {key: int(row[key]) for key in COMBAT_STAT_NAMES}
-
-
-def effective_max_hp(conn, user_id, base_max_hp):
-    stats = get_combat_stats(conn, user_id)
-    bonus = max(0, stats["health"] - 1) * 3
-    return max(1, round(int(base_max_hp) * (100 + bonus) / 100))
-
-
-def combat_attack_cooldown(speed_level):
-    reduction = max(0, int(speed_level) - 1) * 0.05
-    return max(9.0, 14.0 * (1.0 - reduction))
-
-
-def combat_upgrade_stat(user_id, stat):
-    if stat not in COMBAT_STAT_NAMES:
-        return False, "ویژگی نامعتبر است."
-
-    with closing(db()) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        state = combat_energy_state(conn, user_id)
-        row = conn.execute(
-            f"SELECT {stat} AS level FROM combat_stats WHERE user_id=?",
-            (user_id,)
-        ).fetchone()
-
-        level = int(row["level"])
-        cost = level + 8
-        if state["energy"] + 1e-9 < cost:
-            conn.commit()
-            return False, (
-                f"انرژی کافی نیست؛ انرژی فعلی: "
-                f"{int(state['energy'])} از {state['max_energy']}؛ "
-                f"انرژی موردنیاز: {cost}"
-            )
-
-        conn.execute(
-            f"UPDATE combat_stats SET {stat}={stat}+1 WHERE user_id=?",
-            (user_id,)
-        )
-        conn.execute(
-            "UPDATE combat_energy SET energy=energy-? WHERE user_id=?",
-            (cost, user_id)
-        )
-        conn.commit()
-        return True, f"{COMBAT_STAT_NAMES[stat]} به سطح {level + 1} رسید."
-
-def combat_upgrade_capacity(user_id):
-    with closing(db()) as conn:
-        conn.execute("BEGIN IMMEDIATE")
-        state = combat_energy_state(conn, user_id)
-        stage = state["capacity_stage"]
-
-        if stage >= len(COMBAT_CAPACITY_COSTS):
-            conn.commit()
-            return False, "ظرفیت انرژی به حداکثر رسیده است."
-
-        cost = COMBAT_CAPACITY_COSTS[stage]
-        player = conn.execute(
-            "SELECT gems FROM players WHERE user_id=?",
-            (user_id,)
-        ).fetchone()
-
-        if player is None or int(player["gems"]) < cost:
-            conn.commit()
-            return False, f"برای این ارتقا به {fmt_num(cost)} جم نیاز داری."
-
-        new_max = state["max_energy"] + 500
-        conn.execute(
-            "UPDATE players SET gems=gems-? WHERE user_id=?",
-            (cost, user_id)
-        )
-        conn.execute(
-            "UPDATE combat_energy SET max_energy=?, capacity_stage=? "
-            "WHERE user_id=?",
-            (new_max, stage + 1, user_id)
-        )
-        conn.commit()
-        return True, f"ظرفیت انرژی به {new_max} افزایش یافت."
-
-
-
-def show_combat_home(chat_id, user_id):
-    with closing(db()) as conn:
-        state = combat_energy_state(conn, user_id)
-        stats = conn.execute(
-            "SELECT power, defense, health, speed, skill "
-            "FROM combat_stats WHERE user_id=?",
-            (user_id,)
-        ).fetchone()
-        conn.commit()
-
-    labels = (
-        ("power", "⚔️ قدرت", "+۲٪ آسیب"),
-        ("defense", "🛡 دفاع", "۱٪ کاهش آسیب دریافتی"),
-        ("health", "❤️ سلامتی", "+۳٪ حداکثر سلامتی"),
-        ("speed", "⚡ سرعت", "۵٪ کاهش زمان حمله (حداقل ۹ ثانیه)"),
-        ("skill", "🎯 مهارت", "+۱٪ شانس ضربه ویژه"),
-    )
-
-    lines = [
-        "👹 <b>قلمرو دیو | دیو ستیز</b>",
-        "━━━━━━━━━━━━━━━━━━",
-        f"⚡ انرژی: <b>{int(state['energy'])}</b> / {state['max_energy']}",
-        "🔋 شارژ کامل از صفر: ۱۵ ساعت",
-        "━━━━━━━━━━━━━━━━━━",
-        "<b>ویژگی‌های رزمی</b>",
-    ]
-    kb = types.InlineKeyboardMarkup(row_width=2)
-
-    for key, title, effect in labels:
-        level = int(stats[key])
-        lines.append(f"{title}: <b>سطح {level}</b> | {effect}")
-        kb.add(types.InlineKeyboardButton(
-            f"⬆️ ارتقای {title.split(' ', 1)[-1]} ({level + 8} انرژی)",
-            callback_data=f"combat:up:{key}"
-        ))
-
-    lines.extend([
-        "━━━━━━━━━━━━━━━━━━",
-        f"💎 ظرفیت انرژی: <b>{state['max_energy']}</b>",
-        f"📈 مرحله ظرفیت: <b>{state['capacity_stage']} از ۵</b>",
-    ])
-
-    if state["capacity_stage"] < 5:
-        cost = COMBAT_CAPACITY_COSTS[state["capacity_stage"]]
-        kb.add(types.InlineKeyboardButton(
-            f"🔋 افزایش ظرفیت +۵۰۰ | {fmt_num(cost)} جم",
-            callback_data="combat:capacity"
-        ))
-
-    kb.add(types.InlineKeyboardButton(
-        "🔄 تازه‌سازی",
-        callback_data="combat:home"
-    ))
-    kb.add(types.InlineKeyboardButton(
-        "🔙 بازگشت",
-        callback_data="nav:main"
-    ))
-
-    send_owned_message(
-        chat_id, user_id, "\n".join(lines),
-        reply_markup=kb,
-        parse_mode="HTML"
-    )
 
 
 def main_keyboard(chat_type="private"):
@@ -1164,10 +958,6 @@ def safe_name(row):
 
 
 def profile_text(row):
-    with closing(db()) as conn:
-        profile_max_hp = effective_max_hp(conn, int(row['user_id']), row['max_hp'])
-        conn.commit()
-
     level = int(row["level"])
     progress = float(row["level_souls"] or 0)
     death_time = float(row["death_time"] or 0)
@@ -1188,7 +978,7 @@ def profile_text(row):
         f"⭐ سطح: <b>{level}</b>  |  ✨ پیشرفت لول: <b>{fmt_num(progress)}/{LEVEL_SOULS}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━\n"
         + life_status
-        + f"💚 جان: <b>{row['hp']}/{profile_max_hp}</b>\n"
+        + f"💚 جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
         f"🩸 هیل: <b>{row['heals']}</b>\n"
         f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
         f"🛡 زره: <b>{escape(row['armor'])}</b>\n"
@@ -1936,13 +1726,7 @@ def handle_attack(message):
     if t["hp"] <= 0 or t["death_time"]:
         bot.reply_to(message, "💀 این بازیکن هنوز در دوران احیاست.")
         return
-    with closing(db()) as conn:
-        attacker_stats = get_combat_stats(conn, attacker.id)
-        target_stats = get_combat_stats(conn, target.id)
-        conn.commit()
-
-    attack_cooldown = combat_attack_cooldown(attacker_stats["speed"])
-    wait = max(0, int(attack_cooldown - (now - float(a["last_shot"] or 0)) + 0.999))
+    wait = max(0, int(ATTACK_COOLDOWN - (now - float(a["last_shot"] or 0)) + 0.999))
     if wait > 0:
         bot.reply_to(message, f"⏳ برای شلیک بعدی <b>{wait}</b> ثانیه صبر کن.")
         return
@@ -1981,25 +1765,12 @@ def handle_attack(message):
     for troop in troop_rows:
         troop_spec = SOLDIER_TYPES.get(troop['soldier_type'], SOLDIER_TYPES['infantry'])
         soldier_damage += random.randint(*troop_spec['damage'])
-    soldier_damage = round(soldier_damage * 0.70)
     raw_damage = weapon_damage + soldier_damage
-    power_bonus = max(0, attacker_stats["power"] - 1) * 2
-    defense_bonus = max(0, target_stats["defense"] - 1)
-    raw_damage = round(raw_damage * (100 + power_bonus) / 100)
-
     armor_name = str(t["armor"] or "خرقه کهنه")
     armor_percent = armor_reduction(armor_name)
-    damage = max(1, round(
-        raw_damage * (100 - armor_percent) / 100
-        * (100 - min(90, defense_bonus)) / 100
-    ))
-
-    crit_chance = min(100, max(0, attacker_stats["skill"] - 1))
-    critical_hit = random.random() * 100 < crit_chance
-    if critical_hit:
-        damage *= 2
+    damage = max(1, round(raw_damage * (100 - armor_percent) / 100))
     reward = damage * SOULS_PER_DAMAGE
-    loot = min(max(1, round(damage * 0.27)), int(t["souls"]))
+    loot = min(max(1, damage // 5), int(t["souls"]))
     new_hp = max(0, int(t["hp"]) - damage)
     death_time = now if new_hp <= 0 else 0
     with closing(db()) as conn:
@@ -2019,10 +1790,7 @@ def handle_attack(message):
         if gained_levels:
             conn.execute("UPDATE players SET level=level+?, level_souls=level_souls-? WHERE user_id=?", (gained_levels, gained_levels * LEVEL_SOULS, attacker.id))
         conn.commit()
-    target_max_hp = max(1, round(
-        int(t["max_hp"]) * (100 + max(0, target_stats["health"] - 1) * 3) / 100
-    ))
-    crit_line = "💥 <b>ضربه ویژه! آسیب دوبرابر شد.</b>\n" if critical_hit else ""
+    target_max_hp = int(t["max_hp"])
     text = (
         "⚔️ <b>گزارش نبرد قلمرو دیو</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -2030,10 +1798,6 @@ def handle_attack(message):
         f"🎯 هدف: <b>{safe_name(t)}</b>\n"
         f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
         f"{skin_report_line}"
-        f"📈 قدرت رزمی مهاجم: <b>+{power_bonus}٪</b>\n"
-        f"🛡 دفاع رزمی هدف: <b>{defense_bonus}٪</b>\n"
-        f"🎯 شانس ضربه ویژه: <b>{crit_chance}٪</b>\n"
-        f"{crit_line}"
         f"🪖 آسیب سربازها: <b>{soldier_damage}</b>\n"
         f"💥 آسیب واردشده: <b>{damage}</b>\n"
         f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{target_max_hp}</b>\n"
@@ -2142,17 +1906,7 @@ def handle_animal_attack(message):
 
             base_damage = animal_damage(own_animal["species"])
             theft_percent = animal_theft_percent(own_animal["species"])
-            attacker_stats = get_combat_stats(conn, attacker.id)
-            power_bonus = max(0, attacker_stats['power'] - 1) * 2
-            crit_chance = min(100, max(0, attacker_stats['skill'] - 1))
-            critical_hit = random.random() * 100 < crit_chance
-            powered_damage = round(base_damage * (100 + power_bonus) / 100)
-            if critical_hit:
-                powered_damage *= 2
-
-            combat_stats = get_combat_stats(conn, target.id)
-            combat_defense = max(0, combat_stats["defense"] - 1)
-            target_max_hp = effective_max_hp(conn, target.id, t["max_hp"])
+            target_max_hp = int(t["max_hp"])
 
             animal_defense_percent = 0
             if defender_animal and defender_animal["species"] in ANIMAL_DATA:
@@ -2160,14 +1914,10 @@ def handle_animal_attack(message):
                     defender_animal["species"], int(defender_animal["level"])
                 )
 
-            damage_after_animal = round(
-                powered_damage * (100 - animal_defense_percent) / 100
-            )
             damage = max(
-                0,
-                round(damage_after_animal * (100 - min(90, combat_defense)) / 100)
+                0, round(base_damage * (100 - animal_defense_percent) / 100)
             )
-            mitigated = powered_damage - damage
+            mitigated = base_damage - damage
 
             wallet = max(0, int(t["souls"]))
             loot = min(wallet, wallet * theft_percent // 100)
@@ -2230,7 +1980,6 @@ def handle_animal_attack(message):
             conn.commit()
 
         animal_name = ANIMAL_DATA[own_animal["species"]][0]
-        crit_line = "💥 <b>ضربه ویژه! آسیب دوبرابر شد.</b>\n" if critical_hit else ""
         report = (
             "👑 <b>🐉 نبرد حیوانات قلمرو دیو 🐉</b> 👑\n"
             "━━━━━━━━━━━━━━━━━━\n"
@@ -2239,12 +1988,9 @@ def handle_animal_attack(message):
             f"🐾 حیوان مهاجم: <b>{escape(animal_name)}</b>\n"
             f"🛡 مدافع: <b>{safe_name(t)}</b>\n"
             "━━━━━━━━━━━━━━━━━━\n"
-            "💥 <b>قدرت و دفاع</b>\n"
-            f"🔥 قدرت پایه: <b>{base_damage}</b> | افزایش قدرت: <b>{power_bonus}٪</b>\n"
-            f"🎯 شانس ضربه ویژه: <b>{crit_chance}٪</b>\n"
-            f"{crit_line}"
+            "💥 <b>آسیب و دفاع</b>\n"
+            f"🔥 قدرت پایه حیوان: <b>{base_damage}</b>\n"
             f"🛡 دفاع حیوان مدافع: <b>{animal_defense_percent}٪</b>\n"
-            f"🛡 دفاع رزمی مدافع: <b>{combat_defense}٪</b>\n"
             f"📉 آسیب مهارشده: <b>{mitigated}</b>\n"
             f"💢 آسیب نهایی: <b>{damage}</b>\n"
             f"💚 جان باقی‌مانده: <b>{new_hp}/{target_max_hp}</b>\n"
@@ -2412,11 +2158,6 @@ def text_router(message):
             "👻 هر ۱ جم = ۱۰۰۰ روح\n"
             "فقط مقدار عددی را بفرست."
         )
-        return
-
-    if text == "دیو ستیز":
-        get_player(message.from_user)
-        show_combat_home(message.chat.id, message.from_user.id)
         return
 
     if message.chat.type == "private":
@@ -4537,7 +4278,7 @@ def buy_armor(call, key, uid):
     send_section(call.message.chat.id, "armor", uid)
 
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:", "armor:", "combat:", "gem_bank:")))
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:", "armor:", "gem_bank:")))
 @in_place_ui_callback
 def expansion_callback(call):
     data = call.data.split(":")
@@ -4665,45 +4406,6 @@ def expansion_callback(call):
             return
 
         bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
-        return
-
-    if data[0] == "combat" and len(data) > 1:
-        action = data[1]
-
-        if action == "home":
-            show_combat_home(call.message.chat.id, uid)
-            bot.answer_callback_query(call.id)
-            return
-
-        if action == "up" and len(data) > 2:
-            success, message = combat_upgrade_stat(uid, data[2])
-            if not success:
-                bot.answer_callback_query(
-                    call.id, message, show_alert=True
-                )
-                return
-
-            show_combat_home(call.message.chat.id, uid)
-            bot.answer_callback_query(call.id, message)
-            return
-
-        if action == "capacity":
-            success, message = combat_upgrade_capacity(uid)
-            if not success:
-                bot.answer_callback_query(
-                    call.id, message, show_alert=True
-                )
-                return
-
-            show_combat_home(call.message.chat.id, uid)
-            bot.answer_callback_query(
-                call.id, message, show_alert=True
-            )
-            return
-
-        bot.answer_callback_query(
-            call.id, "درخواست نامعتبر است.", show_alert=True
-        )
         return
 
     if data[0] == "animal" and len(data) > 1:
@@ -5292,9 +4994,7 @@ def use_heal(message):
     if row["hp"] <= 0 or row["death_time"]:
         bot.reply_to(message, "💀 در دوران مرگ هستی؛ بعد از ۵ دقیقه احیا می‌شی.")
         return
-    with closing(db()) as conn:
-        max_hp = effective_max_hp(conn, message.from_user.id, row["max_hp"])
-        conn.commit()
+    max_hp = int(row["max_hp"])
     if row["hp"] >= max_hp:
         bot.reply_to(message, "💚 جانت کامله و نیازی به هیل نداری.")
         return
