@@ -1086,21 +1086,49 @@ def back_keyboard():
     return kb
 
 
-def vault_keyboard():
+def vault_capacity(row):
+    level_capacity = max(1, int(row["level"] or 1)) * 100
+    return max(level_capacity, int(row["vault"] or 0))
+
+
+def vault_caption(row):
+    return (
+        "🏛️ <b>دیو خزانه</b>\n"
+        "━━━━━━━━━━━━━━━━━━\n"
+        f"موجودی: GP {fmt_num(int(row['vault'] or 0))}/{fmt_num(vault_capacity(row))}"
+    )
+
+
+def vault_keyboard(user_id):
+    with closing(db()) as conn:
+        row = conn.execute(
+            "SELECT souls, vault, level FROM players WHERE user_id=?", (user_id,)
+        ).fetchone()
+
+    wallet = int(row["souls"] or 0) if row else 0
+    vault = int(row["vault"] or 0) if row else 0
+    capacity = max(int(row["level"] or 1) * 100, vault) if row else 0
+    deposit_all_amount = min(wallet, max(0, capacity - vault))
+
     kb = types.InlineKeyboardMarkup(row_width=2)
     kb.add(
-        types.InlineKeyboardButton("➕ واریز ۱۰۰ روح", callback_data="vault:deposit"),
-        types.InlineKeyboardButton("➖ برداشت ۱۰۰ روح", callback_data="vault:withdraw"),
+        types.InlineKeyboardButton("واریز", callback_data="vault:deposit"),
+        types.InlineKeyboardButton("برداشت", callback_data="vault:withdraw"),
     )
     kb.add(
-        types.InlineKeyboardButton("📥 واریز همه روح", callback_data="vault:deposit_all"),
-        types.InlineKeyboardButton("📤 برداشت همه روح", callback_data="vault:withdraw_all"),
+        types.InlineKeyboardButton(
+            f"واریز همه (GP {fmt_num(deposit_all_amount)})",
+            callback_data="vault:deposit_all"
+        ),
+        types.InlineKeyboardButton(
+            f"برداشت همه (GP {fmt_num(vault)})",
+            callback_data="vault:withdraw_all"
+        ),
     )
-    kb.add(types.InlineKeyboardButton("⬆️ ارتقای سطح خزانه — ۴۰۰ روح", callback_data="vault:upgrade"))
-    kb.add(types.InlineKeyboardButton("🔄 تبدیل جم به روح (مقدار دلخواه)", callback_data="convert:gems"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به منوی اصلی", callback_data="nav:main"))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به منوی سطح", callback_data="nav:back"
+    ))
     return kb
-
 
 def shop_keyboard():
     kb = types.InlineKeyboardMarkup(row_width=2)
@@ -1399,9 +1427,12 @@ def economy_callback(call):
     user = call.from_user
     get_player(user)
     action = call.data.split(":", 1)[1]
+
     if action == "gems":
         with closing(db()) as conn:
-            row = conn.execute("SELECT gems FROM players WHERE user_id=?", (user.id,)).fetchone()
+            row = conn.execute(
+                "SELECT gems FROM players WHERE user_id=?", (user.id,)
+            ).fetchone()
             if not row or int(row["gems"]) <= 0:
                 bot.answer_callback_query(call.id, "جم کافی برای تبدیل نداری.", show_alert=True)
                 return
@@ -1412,50 +1443,95 @@ def economy_callback(call):
             )
             conn.commit()
             balance = int(row["gems"])
+
         bot.answer_callback_query(call.id, "مقدار جم را وارد کن.")
         bot.send_message(
             call.message.chat.id,
-            f"💎 چند جم می‌خواهی تبدیل کنی؟\nموجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
+            f"💎 چند جم می‌خواهی تبدیل کنی؟\n"
+            f"موجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
             "هر ۱ جم = ۱۰۰۰ روح\nفقط عدد را بفرست."
         )
         return
+
+    if action in ("deposit", "withdraw"):
+        state = "vault_deposit" if action == "deposit" else "vault_withdraw"
+        with closing(db()) as conn:
+            conn.execute(
+                "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+                (user.id, state, "", time.time())
+            )
+            conn.commit()
+
+        bot.answer_callback_query(call.id, "مبلغ را وارد کن.")
+        bot.send_message(
+            call.message.chat.id,
+            "🏛️ <b>دیو خزانه</b>\n"
+            + ("مقدار GP برای واریز را به‌صورت عددی بفرست." if action == "deposit"
+               else "مقدار GP برای برداشت را به‌صورت عددی بفرست.")
+        )
+        return
+
+    if action not in ("deposit_all", "withdraw_all"):
+        bot.answer_callback_query(call.id, "این گزینه دیگر فعال نیست.", show_alert=True)
+        return
+
     with closing(db()) as conn:
-        row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
-        if action == "upgrade":
-            level = int(row["vault_level"] or 1)
-            if level >= 100:
-                bot.answer_callback_query(call.id, "خزانه به بالاترین سطح رسیده است.", show_alert=True); return
-            if int(row["souls"]) < 400:
-                bot.answer_callback_query(call.id, "برای ارتقای خزانه ۴۰۰ روح لازم داری.", show_alert=True); return
-            conn.execute("UPDATE players SET souls=souls-400, vault_level=vault_level+1 WHERE user_id=?", (user.id,))
-            msg = f"⬆️ سطح خزانه به {level + 1} ارتقا یافت."
-        elif action in ("deposit", "deposit_all"):
-            capacity = int(row["vault_level"] or 1) * 100
-            available = max(0, capacity - int(row["vault"]))
-            amount = min(VAULT_STEP, int(row["souls"]), available) if action == "deposit" else min(int(row["souls"]), available)
-            if amount <= 0:
-                bot.answer_callback_query(call.id, "ظرفیت خالی خزانه نداری؛ ابتدا خزانه را ارتقا بده.", show_alert=True); return
-            conn.execute("UPDATE players SET souls=souls-?, vault=vault+? WHERE user_id=?", (amount, amount, user.id))
-            msg = f"✅ {fmt_num(amount)} روح به خزانه واریز شد."
-        elif action in ("withdraw", "withdraw_all"):
-            amount = min(VAULT_STEP, int(row["vault"])) if action == "withdraw" else int(row["vault"])
-            if amount <= 0:
-                bot.answer_callback_query(call.id, "موجودی خزانه خالی است.", show_alert=True); return
-            conn.execute("UPDATE players SET souls=souls+?, vault=vault-? WHERE user_id=?", (amount, amount, user.id))
-            msg = f"✅ {fmt_num(amount)} روح از خزانه برداشت شد."
-        elif action == "gems":
-            if row["gems"] < 1000:
-                bot.answer_callback_query(call.id, "برای تبدیل، حداقل ۱۰۰۰ جم لازم داری.", show_alert=True); return
-            conn.execute("UPDATE players SET gems=gems-1000, souls=souls+? WHERE user_id=?", (GEM_TO_SOULS, user.id))
-            msg = "🔄 ۱۰۰۰ جم به ۵۰٬۰۰۰ روح تبدیل شد."
-        else:
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            "SELECT souls, vault, level FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+
+        if not row:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "اطلاعات بازیکن پیدا نشد.", show_alert=True)
             return
+
+        wallet = int(row["souls"] or 0)
+        vault = int(row["vault"] or 0)
+
+        if action == "deposit_all":
+            capacity = max(int(row["level"] or 1) * 100, vault)
+            amount = min(wallet, max(0, capacity - vault))
+            if amount <= 0:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id, "موجودی کیف پول یا ظرفیت خالی خزانه کافی نیست.",
+                    show_alert=True
+                )
+                return
+
+            conn.execute(
+                "UPDATE players SET souls=souls-?, vault=vault+? WHERE user_id=?",
+                (amount, amount, user.id)
+            )
+            msg = f"✅ GP {fmt_num(amount)} به خزانه واریز شد."
+
+        else:
+            amount = vault
+            if amount <= 0:
+                conn.rollback()
+                bot.answer_callback_query(call.id, "خزانه موجودی ندارد.", show_alert=True)
+                return
+
+            conn.execute(
+                "UPDATE players SET souls=souls+?, vault=vault-? WHERE user_id=?",
+                (amount, amount, user.id)
+            )
+            msg = f"✅ GP {fmt_num(amount)} از خزانه برداشت شد."
+
         conn.commit()
-        updated = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+        updated = conn.execute(
+            "SELECT souls, vault, level FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+
     bot.answer_callback_query(call.id, "انجام شد.")
     bot.edit_message_text(
-        msg + "\n\n" + f"🏦 سطح خزانه: <b>{updated['vault_level']}/100</b>\n" + f"📦 ظرفیت: <b>{fmt_num(int(updated['vault_level']) * 100)}</b> روح\n" + f"👻 کیف پول: <b>{fmt_num(updated['souls'])}</b>\n" + f"🏦 موجودی خزانه: <b>{fmt_num(updated['vault'])}</b> روح\n" + f"💎 جم: <b>{fmt_num(updated['gems'])}</b>",
-        call.message.chat.id, call.message.message_id, reply_markup=vault_keyboard()
+        msg + "\n\n" + vault_caption(updated),
+        call.message.chat.id,
+        call.message.message_id,
+        reply_markup=vault_keyboard(user.id),
+        parse_mode="HTML"
     )
 
 
@@ -2694,6 +2770,76 @@ def text_router(message):
                     log.exception("Could not notify gem seller about credit")
                 return
 
+            if st and st["state"] in ("vault_deposit", "vault_withdraw"):
+                amount = int(text)
+                if amount <= 0:
+                    bot.reply_to(message, "⛔ مبلغ باید بیشتر از صفر باشد.")
+                    return
+
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT souls, vault, level FROM players WHERE user_id=?",
+                    (message.from_user.id,)
+                ).fetchone()
+
+                if not row:
+                    conn.rollback()
+                    bot.reply_to(message, "⛔ اطلاعات بازیکن پیدا نشد.")
+                    return
+
+                wallet = int(row["souls"] or 0)
+                vault = int(row["vault"] or 0)
+
+                if st["state"] == "vault_deposit":
+                    capacity = max(int(row["level"] or 1) * 100, vault)
+                    available = capacity - vault
+
+                    if amount > wallet:
+                        conn.rollback()
+                        bot.reply_to(message, f"⛔ موجودی کیف پول کافی نیست. موجودی: GP {fmt_num(wallet)}")
+                        return
+                    if amount > available:
+                        conn.rollback()
+                        bot.reply_to(message, f"⛔ ظرفیت خالی خزانه کافی نیست. ظرفیت خالی: GP {fmt_num(available)}")
+                        return
+
+                    conn.execute(
+                        "UPDATE players SET souls=souls-?, vault=vault+? WHERE user_id=?",
+                        (amount, amount, message.from_user.id)
+                    )
+                    result_text = f"✅ مبلغ GP {fmt_num(amount)} با موفقیت به خزانه واریز شد."
+
+                else:
+                    if amount > vault:
+                        conn.rollback()
+                        bot.reply_to(message, f"⛔ موجودی خزانه کافی نیست. موجودی خزانه: GP {fmt_num(vault)}")
+                        return
+
+                    conn.execute(
+                        "UPDATE players SET souls=souls+?, vault=vault-? WHERE user_id=?",
+                        (amount, amount, message.from_user.id)
+                    )
+                    result_text = f"✅ مبلغ GP {fmt_num(amount)} با موفقیت از خزانه برداشت شد."
+
+                conn.execute(
+                    "DELETE FROM user_states WHERE user_id=?",
+                    (message.from_user.id,)
+                )
+                conn.commit()
+
+                updated = conn.execute(
+                    "SELECT souls, vault, level FROM players WHERE user_id=?",
+                    (message.from_user.id,)
+                ).fetchone()
+                capacity = max(int(updated["level"] or 1) * 100, int(updated["vault"] or 0))
+                bot.reply_to(
+                    message,
+                    result_text + "\n"
+                    + f"🏛️ موجودی خزانه: GP {fmt_num(int(updated['vault']))}/{fmt_num(capacity)}\n"
+                    + f"👻 کیف پول: GP {fmt_num(int(updated['souls']))}"
+                )
+                return
+
             if st and st["state"] == "convert_gems":
                 amount = int(text)
                 if amount <= 0:
@@ -2966,13 +3112,9 @@ def text_router(message):
         row = refresh_player(message.from_user.id)
         bot.send_message(
             message.chat.id,
-            "🏦 <b>خزانه دیو</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            f"👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
-            f"🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "هر بار می‌توانی ۱۰۰ روح واریز یا برداشت کنی.",
-            reply_markup=vault_keyboard()
+            vault_caption(row),
+            reply_markup=vault_keyboard(message.from_user.id),
+            parse_mode="HTML"
         )
     elif text in ("💎 خرید جم", "💎 فروش جم"):
         if message.chat.type == "private":
@@ -2996,7 +3138,7 @@ def text_router(message):
 SECTION_INFO = {
     "shop": ("shop.jpg", "⚔️ <b>بازار اسلحه و مهمات</b>\nبرای دیدن تصویر و مشخصات هر سلاح روی نامش بزن."),
     "inventory": ("warehouse.jpg", "🎒 <b>انبار جنگجو</b>\nتجهیزات، مهمات، غذا و منابع تو."),
-    "vault": ("treasury.jpg", "🏦 <b>خزانه دیو</b>\nروح‌هایت را امن نگه دار."),
+    "vault": ("treasury.jpg", "🏛️ <b>دیو خزانه</b>"),
     "farm": ("farm.jpg", "🌾 <b>زمین کشاورزی</b>\nگندم ۶ساعته، سبزیجات ۱۲ساعته و ذرت ۱۸ساعته."),
     "clan": ("castle.jpg", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
     "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
@@ -3024,7 +3166,7 @@ def section_keyboard(section, user_id=None):
         kb.add(types.InlineKeyboardButton("⚔️ فروشگاه سلاح", callback_data="section:shop"), types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🍖 تصویر آذوقه", callback_data="food:view"))
     elif section == "vault":
-        return vault_keyboard()
+        return vault_keyboard(user_id)
     elif section == "farm":
         kb.add(types.InlineKeyboardButton("🖼 دیدن زمین‌ها", callback_data="land:view"))
         kb.add(types.InlineKeyboardButton("🧱 خرید یک زمین اضافه", callback_data="farm:land"))
@@ -3054,7 +3196,7 @@ def send_section(chat_id, section, user_id=None):
                         f"\n🌾 زمین: <b>{row['land_plots']}</b> | 🍖 غذا: <b>{row['food']}</b>"
                         f"\n🪖 سربازها: <b>{soldier_count(user_id)}</b>")
         elif section == "vault":
-            caption += f"\n\n👻 کیف پول: <b>{fmt_num(row['souls'])}</b> روح\n🏦 خزانه: <b>{fmt_num(row['vault'])}</b> روح"
+            caption = vault_caption(row)
         elif section == "farm":
             with closing(db()) as conn:
                 crops = conn.execute("SELECT crop_type,ready_at FROM farm_crops WHERE user_id=? ORDER BY id", (user_id,)).fetchall()
