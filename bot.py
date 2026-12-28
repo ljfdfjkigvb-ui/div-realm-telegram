@@ -1416,7 +1416,7 @@ def economy_callback(call):
         bot.send_message(
             call.message.chat.id,
             f"💎 چند جم می‌خواهی تبدیل کنی؟\nموجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
-            "هر ۱ جم = ۱۰۰ روح\nفقط عدد را بفرست."
+            "هر ۱ جم = ۱۰۰۰ روح\nفقط عدد را بفرست."
         )
         return
     with closing(db()) as conn:
@@ -2310,6 +2310,34 @@ def text_router(message):
 
     if message.chat.type == "private" and not channel_member(message.from_user.id):
         send_join_gate(message.chat.id); return
+    if message.chat.type == "private" and text == "دیو تبدیل جم":
+        uid = message.from_user.id
+        with closing(db()) as conn:
+            row = conn.execute(
+                "SELECT gems FROM players WHERE user_id=?", (uid,)
+            ).fetchone()
+            if not row:
+                bot.reply_to(message, "⛔ ابتدا در قلمرو ثبت‌نام کن.")
+                return
+            balance = int(row["gems"])
+            if balance <= 0:
+                bot.reply_to(message, "💎 موجودی جم تو برای تبدیل کافی نیست.")
+                return
+            conn.execute(
+                "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+                (uid, "convert_gems", "", time.time())
+            )
+            conn.commit()
+        bot.reply_to(
+            message,
+            f"💎 چه مقدار جم می‌خواهی تبدیل کنی؟\n"
+            f"موجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
+            "👻 هر ۱ جم = ۱۰۰۰ روح\n"
+            "فقط مقدار عددی را بفرست."
+        )
+        return
+
     if text == "دیو ستیز":
         get_player(message.from_user)
         show_combat_home(message.chat.id, message.from_user.id)
@@ -2680,7 +2708,7 @@ def text_router(message):
                     conn.rollback()
                     bot.reply_to(message, "موجودی جم کافی نیست؛ مقدار کمتری وارد کن.")
                     return
-                souls = amount * (GEM_TO_SOULS // 1000)
+                souls = amount * 1000
                 conn.execute(
                     "UPDATE players SET gems=gems-?, souls=souls+? WHERE user_id=?",
                     (amount, souls, message.from_user.id)
