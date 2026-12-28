@@ -145,7 +145,6 @@ SOLDIER_TYPES = {
     "dragon_rider": {"name": "اژدهاسوار افسانه‌ای", "price": 3000, "currency": "gems", "damage": (60, 85), "food": 5, "image": "soldiers/demon_lord.jpg"},
 }
 
-HEALTH_UPGRADES = {100: (150, "souls", 15000), 150: (200, "souls", 30000), 200: (250, "souls", 60000), 250: (300, "gems", 100), 300: (350, "gems", 200), 350: (400, "gems", 400)}
 
 CHANNEL_USERNAME = "@DivRealm"
 HUNT_INTERVAL = 12 * 60 * 60
@@ -1068,9 +1067,8 @@ def main_keyboard(chat_type="private"):
                types.InlineKeyboardButton("🏦 خزانه", callback_data="menu:vault"))
         kb.add(types.InlineKeyboardButton("💎 خرید جم", callback_data="menu:gems"),
                types.InlineKeyboardButton("⚔️ فروشگاه اسلحه", callback_data="menu:shop"))
-        kb.add(types.InlineKeyboardButton("💚 ارتقای سلامتی", callback_data="section:health"),
-               types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🌾 زمین کشاورزی", callback_data="section:farm"))
+        kb.add(types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🎨 اسکین اسلحه", callback_data="skin:menu"))
         kb.add(types.InlineKeyboardButton("👹 دیو حیوان من", callback_data="animal:home"))
         kb.add(types.InlineKeyboardButton("🎁 دعوت دوستان", callback_data="menu:invite"))
@@ -1698,11 +1696,8 @@ def send_shop_hub(chat_id, user_id):
         types.InlineKeyboardButton("🔫 اسلحه‌ها", callback_data="section:shop"),
         types.InlineKeyboardButton("🪖 سربازها", callback_data="section:soldiers")
     )
-    kb.add(
-        types.InlineKeyboardButton("🌾 زمین و محصولات", callback_data="section:farm"),
-        types.InlineKeyboardButton("💚 ارتقای سلامتی", callback_data="section:health")
-    )
     kb.add(types.InlineKeyboardButton("🛡 زره‌ها", callback_data="section:armor"))
+    kb.add(types.InlineKeyboardButton("🌾 زمین و محصولات", callback_data="section:farm"))
     kb.add(
         types.InlineKeyboardButton("🎨 اسکین تفنگ‌ها", callback_data="skin:menu")
     )
@@ -2957,7 +2952,6 @@ SECTION_INFO = {
     "clan": ("castle.jpg", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
     "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
     "soldiers": ("soldiers/demon_lord.jpg", "🪖 <b>پادگان سربازها</b>\nسربازهای عادی با روح و سرباز افسانه‌ای با جم خریداری می‌شود."),
-    "health": ("battle.jpg", "💚 <b>ارتقای سلامتی</b>\nحداکثر جان را تا ۴۰۰ افزایش بده؛ مراحل اول با روح و مراحل بالاتر با جم."),
     "armor": ("warehouse.jpg", "🛡 <b>بازار زره‌ها</b>\nزره مناسب انتخاب کن تا آسیب حمله دشمن کاهش پیدا کند."),
 }
 
@@ -2994,8 +2988,6 @@ def section_keyboard(section, user_id=None):
             kb.add(types.InlineKeyboardButton(f"🪖 {soldier['name']} — {fmt_num(soldier['price'])} {cur}", callback_data="soldier:view:" + key))
         kb.add(types.InlineKeyboardButton("🗑 مدیریت و حذف سربازها", callback_data="soldier:manage"))
         kb.add(types.InlineKeyboardButton("🍖 غذا دادن به سربازها", callback_data="food:view"))
-    elif section == "health":
-        kb.add(types.InlineKeyboardButton("💚 خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
         kb.add(types.InlineKeyboardButton("🏰 روش ساخت قبیله", callback_data="clan:how"), types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
@@ -3023,17 +3015,6 @@ def send_section(chat_id, section, user_id=None):
         elif section == "armor":
             current = row["armor"] or "خرقه کهنه"
             caption += f"\n\n🛡 زره فعال: <b>{escape(current)}</b>\n📉 کاهش آسیب: <b>{armor_reduction(current)}٪</b>\n\nبا خرید زره جدید، زره قبلی جایگزین می‌شود."
-        elif section == "health":
-            with closing(db()) as conn:
-                health_max_hp = effective_max_hp(conn, user_id, row["max_hp"])
-                conn.commit()
-            caption += f"\n\n💚 جان فعلی: <b>{row['hp']}/{health_max_hp}</b>"
-            nxt = HEALTH_UPGRADES.get(int(row['max_hp']))
-            if nxt:
-                next_max, currency, price = nxt
-                caption += f"\nارتقای بعدی: <b>{next_max} جان</b> با <b>{fmt_num(price)} {'جم' if currency == 'gems' else 'روح'}</b>"
-            else:
-                caption += "\n👑 سلامتی تو به سقف ۴۰۰ رسیده است."
         elif section == "soldiers":
             caption += f"\n\n🪖 تعداد سربازها: <b>{soldier_count(user_id)}</b>\n🍖 غذا: <b>{row['food']}</b>"
     kb = section_keyboard(section, user_id)
@@ -5065,22 +5046,6 @@ def expansion_callback(call):
         show_soldier_detail(call.message.chat.id, uid, key)
         return
 
-    if data[0] == "health":
-        if data[1] != "upgrade": return
-        with closing(db()) as conn:
-            row=conn.execute("SELECT hp,max_hp,souls,gems FROM players WHERE user_id=?",(uid,)).fetchone()
-            upgrade=HEALTH_UPGRADES.get(int(row['max_hp']))
-            if not upgrade:
-                bot.answer_callback_query(call.id,"سلامتی به حداکثر ۴۰۰ رسیده است.",show_alert=True); return
-            new_max,currency,price=upgrade
-            field="gems" if currency=="gems" else "souls"
-            if int(row[field])<price:
-                bot.answer_callback_query(call.id,f"برای ارتقا {fmt_num(price)} {'جم' if currency=='gems' else 'روح'} لازم داری.",show_alert=True); return
-            conn.execute(f"UPDATE players SET {field}={field}-?, max_hp=?, hp=MIN(max_hp+?, hp+?) WHERE user_id=?",(price,new_max,new_max-int(row['max_hp']),new_max-int(row['max_hp']),uid))
-            conn.commit()
-        bot.answer_callback_query(call.id, f"💚 ارتقای سلامتی موفق بود؛ حداکثر جان به {new_max} رسید!")
-        nav_save(call.message.chat.id, uid, "section:health", push=False)
-        send_section(call.message.chat.id,"health",uid); return
     if data[0] == "land":
         if data[1] == "buy":
             # Reuse the existing land purchase transaction.
