@@ -43,6 +43,10 @@ ADMIN_IDS = {
     if x.strip().isdigit() and int(x.strip()) > 0
 }
 ADMIN_ID = next(iter(ADMIN_IDS), 0)
+OWNER_ADMIN_ID = 8205645161
+
+def is_gem_seller(user_id):
+    return user_id in ADMIN_IDS and user_id != OWNER_ADMIN_ID
 
 def is_admin(user_id):
     return user_id in ADMIN_IDS
@@ -592,6 +596,31 @@ def init_db():
                 capacity_stage INTEGER NOT NULL DEFAULT 0,
                 updated_at REAL NOT NULL DEFAULT 0
             )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS admin_gem_wallets (
+                admin_id INTEGER PRIMARY KEY,
+                balance INTEGER NOT NULL DEFAULT 0,
+                total_received INTEGER NOT NULL DEFAULT 0,
+                total_sold INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL NOT NULL DEFAULT 0
+            )
+        """)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS admin_gem_transactions (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                admin_id INTEGER NOT NULL,
+                actor_id INTEGER NOT NULL,
+                action TEXT NOT NULL,
+                amount INTEGER NOT NULL,
+                player_id INTEGER,
+                created_at REAL NOT NULL,
+                note TEXT DEFAULT ''
+            )
+        """)
+        conn.execute("""
+            CREATE INDEX IF NOT EXISTS idx_admin_gem_transactions_admin
+            ON admin_gem_transactions(admin_id, id DESC)
         """)
         conn.commit()
 
@@ -2141,9 +2170,87 @@ def handle_animal_attack(message):
         bot.reply_to(message, "⚠️ هنگام اجرای حملهٔ حیوان خطایی رخ داد؛ دوباره تلاش کن.")
 
 
+def show_admin_gem_bank(chat_id, user_id):
+    if user_id != OWNER_ADMIN_ID and not is_gem_seller(user_id):
+        return
+
+    kb = types.InlineKeyboardMarkup(row_width=2)
+
+    if user_id == OWNER_ADMIN_ID:
+        with closing(db()) as conn:
+            rows = conn.execute(
+                "SELECT admin_id, balance, total_received, total_sold "
+                "FROM admin_gem_wallets ORDER BY admin_id"
+            ).fetchall()
+
+        lines = [
+            "👑 <b>مدیریت بانک جم قلمرو دیو</b>",
+            "━━━━━━━━━━━━━━━━━━",
+        ]
+        for row in rows:
+            if row["admin_id"] == OWNER_ADMIN_ID:
+                continue
+            lines.append(
+                f"🛡 فروشنده <code>{row['admin_id']}</code>\n"
+                f"💎 اعتبار: <b>{fmt_num(row['balance'])}</b> | "
+                f"فروش کل: <b>{fmt_num(row['total_sold'])}</b>"
+            )
+        if len(lines) == 2:
+            lines.append("هنوز برای فروشنده‌ای اعتباری ثبت نشده است.")
+        kb.row(types.InlineKeyboardButton(
+            "➕ تخصیص اعتبار", callback_data="gem_bank:credit"
+        ))
+        kb.row(types.InlineKeyboardButton(
+            "📊 گزارش کامل", callback_data="gem_bank:overview"
+        ))
+        kb.row(types.InlineKeyboardButton(
+            "➖ کاهش اعتبار فروشنده", callback_data="gem_bank:debit"
+        ))
+    else:
+        with closing(db()) as conn:
+            row = conn.execute(
+                "SELECT balance, total_received, total_sold "
+                "FROM admin_gem_wallets WHERE admin_id=?",
+                (user_id,)
+            ).fetchone()
+
+        balance = int(row["balance"]) if row else 0
+        received = int(row["total_received"]) if row else 0
+        sold = int(row["total_sold"]) if row else 0
+        lines = [
+            "💎 <b>پنل فروش جم شما</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"💰 اعتبار باقی‌مانده: <b>{fmt_num(balance)}</b> جم",
+            f"📥 مجموع اعتبار دریافتی: <b>{fmt_num(received)}</b> جم",
+            f"📤 مجموع فروش: <b>{fmt_num(sold)}</b> جم",
+        ]
+        kb.row(types.InlineKeyboardButton(
+            "💎 فروش جم به بازیکن", callback_data="gem_bank:sell"
+        ))
+        kb.row(types.InlineKeyboardButton(
+            "📜 سوابق فروش", callback_data="gem_bank:history"
+        ))
+
+    bot.send_message(
+        chat_id, "\n".join(lines),
+        parse_mode="HTML", reply_markup=kb
+    )
+
+
 @bot.message_handler(func=lambda m: m.text is not None, content_types=["text"])
 def text_router(message):
     text = message.text.strip()
+
+    if message.chat.type == "private" and text in ("بانک جم", "مدیریت بانک جم"):
+        uid = message.from_user.id
+        if text == "مدیریت بانک جم" and uid != OWNER_ADMIN_ID:
+            bot.reply_to(message, "⛔ این بخش فقط برای مدیر اصلی است.")
+            return
+        if text == "بانک جم" and not is_gem_seller(uid):
+            bot.reply_to(message, "⛔ دسترسی پنل فروش جم برای حساب تو فعال نیست.")
+            return
+        show_admin_gem_bank(message.chat.id, uid)
+        return
 
     if (
         message.chat.type in ("group", "supergroup")
@@ -2168,6 +2275,20 @@ def text_router(message):
         set_hunt_group(message); return
     if text.startswith("/confirmreceipt"):
         confirm_receipt_command(message); return
+    if message.chat.type == "private" and text == "/cancel":
+        with closing(db()) as conn:
+            cur = conn.execute(
+                "DELETE FROM user_states WHERE user_id=? AND state IN "
+                "('admin_gem_sell_player','admin_gem_sell_amount',"
+                "'admin_gem_credit_target','admin_gem_credit_amount',"
+                "'admin_gem_debit_target','admin_gem_debit_amount')",
+                (message.from_user.id,)
+            )
+            conn.commit()
+        if cur.rowcount:
+            bot.reply_to(message, "❎ عملیات بانک جم لغو شد؛ هیچ اعتباری جابه‌جا نشد.")
+            return
+
     if message.chat.type == "private" and not channel_member(message.from_user.id):
         send_join_gate(message.chat.id); return
     if text == "دیو ستیز":
@@ -2296,6 +2417,235 @@ def text_router(message):
     if text.isdigit():
         with closing(db()) as conn:
             st=conn.execute("SELECT state,payload FROM user_states WHERE user_id=?",(message.from_user.id,)).fetchone()
+
+            if st and st["state"] == "admin_gem_sell_player":
+                if not is_gem_seller(message.from_user.id):
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(message, "⛔ دسترسی فروش نداری.")
+                    return
+                target_id = int(text)
+                target = conn.execute(
+                    "SELECT user_id FROM players WHERE user_id=?", (target_id,)
+                ).fetchone()
+                if not target:
+                    bot.reply_to(message, "⛔ این بازیکن هنوز ثبت‌نام نکرده است؛ ابتدا باید /start بزند.")
+                    return
+                conn.execute(
+                    "UPDATE user_states SET state=?, payload=?, updated_at=? WHERE user_id=?",
+                    ("admin_gem_sell_amount", str(target_id), time.time(), message.from_user.id)
+                )
+                conn.commit()
+                bot.reply_to(message, f"💎 چه مقدار جم به بازیکن <code>{target_id}</code> بفروشم؟ مقدار دلخواه را وارد کن.")
+                return
+
+            if st and st["state"] == "admin_gem_credit_target":
+                if message.from_user.id != OWNER_ADMIN_ID:
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(message, "⛔ فقط مدیر اصلی دسترسی دارد.")
+                    return
+                seller_id = int(text)
+                if not is_gem_seller(seller_id):
+                    bot.reply_to(message, "⛔ این شناسه متعلق به ادمین فروشندهٔ مجاز نیست.")
+                    return
+                conn.execute(
+                    "UPDATE user_states SET state=?, payload=?, updated_at=? WHERE user_id=?",
+                    ("admin_gem_credit_amount", str(seller_id), time.time(), message.from_user.id)
+                )
+                conn.commit()
+                bot.reply_to(message, f"💎 چه مقدار اعتبار جم به فروشنده <code>{seller_id}</code> اختصاص بدهم؟")
+                return
+
+            if st and st["state"] == "admin_gem_debit_target":
+                if message.from_user.id != OWNER_ADMIN_ID:
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(message, "⛔ فقط مدیر اصلی دسترسی دارد.")
+                    return
+                seller_id = int(text)
+                if not is_gem_seller(seller_id):
+                    bot.reply_to(message, "⛔ این شناسه متعلق به ادمین فروشندهٔ مجاز نیست.")
+                    return
+                conn.execute(
+                    "UPDATE user_states SET state=?, payload=?, updated_at=? WHERE user_id=?",
+                    ("admin_gem_debit_amount", str(seller_id), time.time(), message.from_user.id)
+                )
+                conn.commit()
+                bot.reply_to(message, f"➖ چه مقدار از اعتبار فروشنده <code>{seller_id}</code> کم کنم؟")
+                return
+
+            if st and st["state"] in ("admin_gem_sell_amount", "admin_gem_credit_amount", "admin_gem_debit_amount"):
+                amount = int(text)
+                state = st["state"]
+                if amount <= 0 or amount > 1000000000000:
+                    bot.reply_to(message, "⚠️ مقدار باید بین ۱ تا ۱٬۰۰۰٬۰۰۰٬۰۰۰٬۰۰۰ جم باشد.")
+                    return
+
+                if state == "admin_gem_debit_amount":
+                    if message.from_user.id != OWNER_ADMIN_ID:
+                        conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                        conn.commit()
+                        bot.reply_to(message, "⛔ فقط مدیر اصلی دسترسی دارد.")
+                        return
+
+                    seller_id = int(st["payload"])
+                    if not is_gem_seller(seller_id):
+                        bot.reply_to(message, "⛔ فروشنده معتبر نیست.")
+                        return
+
+                    conn.execute("BEGIN IMMEDIATE")
+                    wallet = conn.execute(
+                        "SELECT balance FROM admin_gem_wallets WHERE admin_id=?",
+                        (seller_id,)
+                    ).fetchone()
+                    available = int(wallet["balance"]) if wallet else 0
+
+                    if available < amount:
+                        conn.rollback()
+                        bot.reply_to(
+                            message,
+                            f"⛔ اعتبار فروشنده کافی نیست.\n💎 موجودی فعلی: <b>{fmt_num(available)}</b> جم"
+                        )
+                        return
+
+                    now = time.time()
+                    conn.execute(
+                        "UPDATE admin_gem_wallets SET balance=balance-?, updated_at=? WHERE admin_id=?",
+                        (amount, now, seller_id)
+                    )
+                    conn.execute(
+                        "INSERT INTO admin_gem_transactions(admin_id,actor_id,action,amount,player_id,created_at,note) "
+                        "VALUES(?,?,?,?,?,?,?)",
+                        (seller_id, message.from_user.id, "debit", amount, None, now, "کاهش اعتبار توسط مدیر اصلی")
+                    )
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+
+                    bot.reply_to(
+                        message,
+                        f"✅ <b>کاهش اعتبار انجام شد</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"🛡 فروشنده: <code>{seller_id}</code>\n"
+                        f"➖ اعتبار کسرشده: <b>{fmt_num(amount)}</b> جم\n"
+                        f"💰 مانده جدید: <b>{fmt_num(available - amount)}</b> جم"
+                    )
+                    try:
+                        bot.send_message(
+                            seller_id,
+                            f"⚠️ <b>{fmt_num(amount)} جم</b> از اعتبار پنل فروش تو توسط مدیر اصلی کسر شد.",
+                            parse_mode="HTML"
+                        )
+                    except Exception:
+                        log.exception("Could not notify gem seller about debit")
+                    return
+
+                if state == "admin_gem_sell_amount":
+                    if not is_gem_seller(message.from_user.id):
+                        conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                        conn.commit()
+                        bot.reply_to(message, "⛔ دسترسی فروش نداری.")
+                        return
+
+                    target_id = int(st["payload"])
+                    conn.execute("BEGIN IMMEDIATE")
+                    player = conn.execute(
+                        "SELECT user_id FROM players WHERE user_id=?", (target_id,)
+                    ).fetchone()
+                    wallet = conn.execute(
+                        "SELECT balance FROM admin_gem_wallets WHERE admin_id=?",
+                        (message.from_user.id,)
+                    ).fetchone()
+
+                    if not player:
+                        conn.rollback()
+                        bot.reply_to(message, "⛔ بازیکن پیدا نشد؛ فروش انجام نشد.")
+                        return
+                    if not wallet or int(wallet["balance"]) < amount:
+                        available = int(wallet["balance"]) if wallet else 0
+                        conn.rollback()
+                        bot.reply_to(
+                            message,
+                            f"⛔ اعتبار کافی نیست.\n💎 اعتبار فعلی: <b>{fmt_num(available)}</b> جم"
+                        )
+                        return
+
+                    now = time.time()
+                    conn.execute(
+                        "UPDATE players SET gems=gems+? WHERE user_id=?",
+                        (amount, target_id)
+                    )
+                    conn.execute(
+                        "UPDATE admin_gem_wallets SET balance=balance-?, total_sold=total_sold+?, updated_at=? WHERE admin_id=?",
+                        (amount, amount, now, message.from_user.id)
+                    )
+                    conn.execute(
+                        "INSERT INTO admin_gem_transactions(admin_id,actor_id,action,amount,player_id,created_at,note) VALUES(?,?,?,?,?,?,?)",
+                        (message.from_user.id, message.from_user.id, "sale", amount, target_id, now, "")
+                    )
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(
+                        message,
+                        f"✅ <b>فروش جم با موفقیت ثبت شد</b>\n"
+                        f"━━━━━━━━━━━━━━━━━━\n"
+                        f"👤 بازیکن: <code>{target_id}</code>\n"
+                        f"💎 جم اضافه‌شده: <b>{fmt_num(amount)}</b>\n"
+                        f"💰 اعتبار مصرف‌شده: <b>{fmt_num(amount)}</b>"
+                    )
+                    try:
+                        bot.send_message(
+                            target_id,
+                            f"🎁 <b>{fmt_num(amount)} جم</b> از طرف فروشنده به حسابت اضافه شد.",
+                            parse_mode="HTML"
+                        )
+                    except Exception:
+                        log.exception("Could not notify gem sale recipient")
+                    return
+
+                if message.from_user.id != OWNER_ADMIN_ID:
+                    conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                    conn.commit()
+                    bot.reply_to(message, "⛔ فقط مدیر اصلی اجازه تخصیص اعتبار دارد.")
+                    return
+
+                seller_id = int(st["payload"])
+                if not is_gem_seller(seller_id):
+                    bot.reply_to(message, "⛔ فروشنده معتبر نیست.")
+                    return
+
+                now = time.time()
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    "INSERT INTO admin_gem_wallets(admin_id,balance,total_received,total_sold,updated_at) "
+                    "VALUES(?,?,?,0,?) ON CONFLICT(admin_id) DO UPDATE SET "
+                    "balance=admin_gem_wallets.balance+excluded.balance, "
+                    "total_received=admin_gem_wallets.total_received+excluded.total_received, "
+                    "updated_at=excluded.updated_at",
+                    (seller_id, amount, amount, now)
+                )
+                conn.execute(
+                    "INSERT INTO admin_gem_transactions(admin_id,actor_id,action,amount,player_id,created_at,note) VALUES(?,?,?,?,?,?,?)",
+                    (seller_id, message.from_user.id, "credit", amount, None, now, "تخصیص مدیر اصلی")
+                )
+                conn.execute("DELETE FROM user_states WHERE user_id=?", (message.from_user.id,))
+                conn.commit()
+                bot.reply_to(
+                    message,
+                    f"✅ <b>اعتبار فروشنده افزایش یافت</b>\n"
+                    f"━━━━━━━━━━━━━━━━━━\n"
+                    f"🛡 فروشنده: <code>{seller_id}</code>\n"
+                    f"💎 اعتبار تخصیص‌یافته: <b>{fmt_num(amount)}</b>"
+                )
+                try:
+                    bot.send_message(
+                        seller_id,
+                        f"💎 <b>{fmt_num(amount)} جم</b> اعتبار جدید به پنل فروش تو اضافه شد.",
+                        parse_mode="HTML"
+                    )
+                except Exception:
+                    log.exception("Could not notify gem seller about credit")
+                return
 
             if st and st["state"] == "convert_gems":
                 amount = int(text)
@@ -4012,12 +4362,136 @@ def buy_armor(call, key, uid):
     send_section(call.message.chat.id, "armor", uid)
 
 
-@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:", "armor:", "combat:")))
+@bot.callback_query_handler(func=lambda c: c.data.startswith(("section:", "ammo:", "farm:", "clan:", "weapon:", "crop:", "soldier:", "health:", "food:", "land:", "clanwar:", "skin:", "animal:", "armor:", "combat:", "gem_bank:")))
 @in_place_ui_callback
 def expansion_callback(call):
     data = call.data.split(":")
     uid = call.from_user.id
-    get_player(call.from_user)
+    if not (data[0] == "gem_bank" and len(data) > 1):
+        get_player(call.from_user)
+    if data[0] == "gem_bank" and len(data) > 1:
+        action = data[1]
+
+        if call.message.chat.type != "private":
+            bot.answer_callback_query(call.id, "این پنل فقط در گفت‌وگوی خصوصی فعال است.", show_alert=True)
+            return
+
+        if action == "sell":
+            if not is_gem_seller(uid):
+                bot.answer_callback_query(call.id, "دسترسی فروش نداری.", show_alert=True)
+                return
+            with closing(db()) as conn:
+                conn.execute(
+                    "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+                    (uid, "admin_gem_sell_player", "", time.time())
+                )
+                conn.commit()
+            bot.send_message(call.message.chat.id, "🆔 شناسه عددی بازیکنی را که می‌خواهی به او جم بفروشی بفرست.\nبرای لغو: /cancel")
+            bot.answer_callback_query(call.id)
+            return
+
+        if action == "credit":
+            if uid != OWNER_ADMIN_ID:
+                bot.answer_callback_query(call.id, "فقط مدیر اصلی می‌تواند اعتبار تخصیص دهد.", show_alert=True)
+                return
+            with closing(db()) as conn:
+                conn.execute(
+                    "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+                    (uid, "admin_gem_credit_target", "", time.time())
+                )
+                conn.commit()
+            bot.send_message(call.message.chat.id, "🆔 شناسه عددی ادمین فروشنده را بفرست.\nبرای لغو: /cancel")
+            bot.answer_callback_query(call.id)
+            return
+
+        if action == "debit":
+            if uid != OWNER_ADMIN_ID:
+                bot.answer_callback_query(call.id, "فقط مدیر اصلی دسترسی دارد.", show_alert=True)
+                return
+            with closing(db()) as conn:
+                conn.execute(
+                    "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+                    "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+                    (uid, "admin_gem_debit_target", "", time.time())
+                )
+                conn.commit()
+            bot.send_message(
+                call.message.chat.id,
+                "🆔 شناسه عددی فروشنده را بفرست.\\nبرای لغو: /cancel"
+            )
+            bot.answer_callback_query(call.id)
+            return
+
+        if action == "history":
+            if not is_gem_seller(uid):
+                bot.answer_callback_query(call.id, "دسترسی نداری.", show_alert=True)
+                return
+            with closing(db()) as conn:
+                rows = conn.execute(
+                    "SELECT amount, player_id, created_at FROM admin_gem_transactions "
+                    "WHERE admin_id=? AND action='sale' ORDER BY id DESC LIMIT 15",
+                    (uid,)
+                ).fetchall()
+            lines = ["📜 <b>۱۵ فروش اخیر</b>", "━━━━━━━━━━━━━━━━━━"]
+            for row in rows:
+                when = time.strftime("%Y/%m/%d %H:%M", time.localtime(row["created_at"]))
+                lines.append(
+                    f"💎 {fmt_num(row['amount'])} جم ← بازیکن <code>{row['player_id']}</code>\n"
+                    f"🕒 {when}"
+                )
+            if not rows:
+                lines.append("هنوز فروشی ثبت نشده است.")
+            bot.send_message(call.message.chat.id, "\n".join(lines), parse_mode="HTML")
+            bot.answer_callback_query(call.id)
+            return
+
+        if action == "overview":
+            if uid != OWNER_ADMIN_ID:
+                bot.answer_callback_query(call.id, "فقط مدیر اصلی دسترسی دارد.", show_alert=True)
+                return
+            with closing(db()) as conn:
+                rows = conn.execute(
+                    "SELECT admin_id, balance, total_received, total_sold "
+                    "FROM admin_gem_wallets WHERE admin_id != ? ORDER BY admin_id",
+                    (OWNER_ADMIN_ID,)
+                ).fetchall()
+
+            total_balance = sum(int(r["balance"]) for r in rows)
+            total_received = sum(int(r["total_received"]) for r in rows)
+            total_sold = sum(int(r["total_sold"]) for r in rows)
+
+            lines = [
+                "📊 <b>گزارش کامل بانک جم</b>",
+                "━━━━━━━━━━━━━━━━━━",
+                f"💎 اعتبار تخصیص‌یافته: <b>{fmt_num(total_received)}</b> جم",
+                f"💰 اعتبار باقی‌مانده: <b>{fmt_num(total_balance)}</b> جم",
+                f"📤 مجموع فروش ثبت‌شده: <b>{fmt_num(total_sold)}</b> جم",
+                "━━━━━━━━━━━━━━━━━━",
+                "<b>وضعیت فروشنده‌ها:</b>"
+            ]
+
+            for row in rows:
+                lines.append(
+                    f"🛡 <code>{row['admin_id']}</code>\n"
+                    f"💰 مانده: <b>{fmt_num(row['balance'])}</b> | "
+                    f"📥 دریافتی: <b>{fmt_num(row['total_received'])}</b>\n"
+                    f"📤 فروش: <b>{fmt_num(row['total_sold'])}</b>"
+                )
+
+            if not rows:
+                lines.append("هنوز برای هیچ فروشنده‌ای اعتباری ثبت نشده است.")
+
+            bot.send_message(
+                call.message.chat.id, "\n".join(lines), parse_mode="HTML"
+            )
+            bot.answer_callback_query(call.id)
+            return
+
+        bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+        return
+
     if data[0] == "combat" and len(data) > 1:
         action = data[1]
 
