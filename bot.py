@@ -1138,11 +1138,7 @@ def profile_text(row):
         conn.commit()
 
     level = int(row["level"])
-    progress = max(0, min(float(row["level_souls"] or 0), LEVEL_SOULS))
-    percent = int(progress * 100 / LEVEL_SOULS) if LEVEL_SOULS else 0
-    filled = int(percent / 5)
-    progress_bar = "🟨" * filled + "⬛" * (20 - filled)
-    remaining = max(0, LEVEL_SOULS - progress)
+    progress = float(row["level_souls"] or 0)
     death_time = float(row["death_time"] or 0)
     if int(row["hp"]) <= 0 or death_time:
         seconds_left = max(
@@ -1158,10 +1154,7 @@ def profile_text(row):
         "━━━━━━━━━━━━━━━━━━\n"
         f"👤 نام: <b>{escape((row['first_name'] or 'بازیکن').strip())}</b>\n"
         "━━━━━━━━━━━━━━━━━━\n"
-        f"👑 <b>سطح {level}</b>\n"
-        f"<code>{progress_bar}</code>\n"
-        f"✨ پیشرفت: <b>{percent}٪</b>  |  <b>{fmt_num(progress)}/{fmt_num(LEVEL_SOULS)}</b> روح\n"
-        f"⚡ تا سطح بعد: <b>{fmt_num(remaining)}</b> روح\n"
+        f"⭐ سطح: <b>{level}</b>  |  ✨ پیشرفت لول: <b>{fmt_num(progress)}/{LEVEL_SOULS}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━\n"
         + life_status
         + f"💚 جان: <b>{row['hp']}/{profile_max_hp}</b>\n"
