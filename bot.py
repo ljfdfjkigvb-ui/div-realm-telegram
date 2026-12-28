@@ -64,7 +64,7 @@ REFERRAL_REWARD_GEMS = 2000
 ATTACK_COOLDOWN = 14
 MIN_DAMAGE = 10
 MAX_DAMAGE = 20
-SOULS_PER_DAMAGE = 3
+SOULS_PER_DAMAGE = 0.5
 REVIVE_SECONDS = 300
 HEAL_AMOUNT = 30
 MAX_HP = 400
@@ -1117,7 +1117,9 @@ def shop_keyboard():
 
 
 def fmt_num(value):
-    return f"{int(value):,}".replace(",", "٬")
+    number = float(value or 0)
+    formatted = f"{number:,.1f}" if number % 1 else f"{int(number):,}"
+    return formatted.replace(",", "٬").replace(".0", "")
 
 
 def game_header(title, subtitle=None):
@@ -1138,7 +1140,7 @@ def profile_text(row):
         conn.commit()
 
     level = int(row["level"])
-    progress = max(0, min(int(row["level_souls"]), LEVEL_SOULS))
+    progress = max(0, min(float(row["level_souls"] or 0), LEVEL_SOULS))
     percent = int(progress * 100 / LEVEL_SOULS) if LEVEL_SOULS else 0
     filled = int(percent / 5)
     progress_bar = "🟨" * filled + "⬛" * (20 - filled)
