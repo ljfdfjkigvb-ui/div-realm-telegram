@@ -67,7 +67,16 @@ MAX_DAMAGE = 20
 SOULS_PER_DAMAGE = 0.5
 REVIVE_SECONDS = 300
 HEAL_AMOUNT = 30
-MAX_HP = 400
+MAX_HP = 500
+HEALTH_UPGRADES = {
+    100: (150, 'souls', 15000),
+    150: (200, 'souls', 30000),
+    200: (250, 'souls', 60000),
+    250: (300, 'gems', 100),
+    300: (350, 'gems', 200),
+    350: (400, 'gems', 400),
+    400: (500, 'gems', 800),
+}
 HEAL_REFILL_SECONDS = 120
 VAULT_STEP = 100
 LEVEL_SOULS = 400
@@ -1569,6 +1578,7 @@ def send_shop_hub(chat_id, user_id):
         types.InlineKeyboardButton("🪖 سربازها", callback_data="section:soldiers")
     )
     kb.add(types.InlineKeyboardButton("🛡 زره‌ها", callback_data="section:armor"))
+    kb.add(types.InlineKeyboardButton("💚 ارتقای سلامتی", callback_data="section:health"))
     kb.add(types.InlineKeyboardButton("🌾 زمین و محصولات", callback_data="section:farm"))
     kb.add(
         types.InlineKeyboardButton("🎨 اسکین تفنگ‌ها", callback_data="skin:menu")
@@ -2884,6 +2894,7 @@ SECTION_INFO = {
     "clan": ("castle.jpg", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
     "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
     "soldiers": ("soldiers/demon_lord.jpg", "🪖 <b>پادگان سربازها</b>\nسربازهای عادی با روح و سرباز افسانه‌ای با جم خریداری می‌شود."),
+    "health": ("battle.jpg", "💚 <b>ارتقای سلامتی</b>\nحداکثر جانت را مرحله‌به‌مرحله تا ۵۰۰ افزایش بده."),
     "armor": ("warehouse.jpg", "🛡 <b>بازار زره‌ها</b>\nزره مناسب انتخاب کن تا آسیب حمله دشمن کاهش پیدا کند."),
 }
 
@@ -2920,6 +2931,8 @@ def section_keyboard(section, user_id=None):
             kb.add(types.InlineKeyboardButton(f"🪖 {soldier['name']} — {fmt_num(soldier['price'])} {cur}", callback_data="soldier:view:" + key))
         kb.add(types.InlineKeyboardButton("🗑 مدیریت و حذف سربازها", callback_data="soldier:manage"))
         kb.add(types.InlineKeyboardButton("🍖 غذا دادن به سربازها", callback_data="food:view"))
+    elif section == "health":
+        kb.add(types.InlineKeyboardButton("💚 خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
         kb.add(types.InlineKeyboardButton("🏰 روش ساخت قبیله", callback_data="clan:how"), types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
     kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
@@ -2947,6 +2960,15 @@ def send_section(chat_id, section, user_id=None):
         elif section == "armor":
             current = row["armor"] or "خرقه کهنه"
             caption += f"\n\n🛡 زره فعال: <b>{escape(current)}</b>\n📉 کاهش آسیب: <b>{armor_reduction(current)}٪</b>\n\nبا خرید زره جدید، زره قبلی جایگزین می‌شود."
+        elif section == "health":
+            nxt = HEALTH_UPGRADES.get(int(row["max_hp"]))
+            caption += f"\n\n💚 جان فعلی: <b>{row['hp']}/{row['max_hp']}</b>"
+            if nxt:
+                new_max, currency, price = nxt
+                cur = "جم" if currency == "gems" else "روح"
+                caption += f"\n⬆️ ارتقای بعدی: <b>{new_max} جان</b> با <b>{fmt_num(price)} {cur}</b>"
+            else:
+                caption += "\n👑 به حداکثر سلامتی یعنی ۵۰۰ جان رسیده‌ای!"
         elif section == "soldiers":
             caption += f"\n\n🪖 تعداد سربازها: <b>{soldier_count(user_id)}</b>\n🍖 غذا: <b>{row['food']}</b>"
     kb = section_keyboard(section, user_id)
@@ -4937,6 +4959,36 @@ def expansion_callback(call):
         bot.answer_callback_query(call.id)
         nav_save(call.message.chat.id, uid, "soldier:detail:" + key)
         show_soldier_detail(call.message.chat.id, uid, key)
+        return
+
+    if data[0] == "health":
+        if len(data) < 2 or data[1] != "upgrade":
+            return
+        with closing(db()) as conn:
+            row = conn.execute("SELECT hp,max_hp,souls,gems FROM players WHERE user_id=?", (uid,)).fetchone()
+            if not row:
+                bot.answer_callback_query(call.id, "بازیکن پیدا نشد.", show_alert=True)
+                return
+            current_max = int(row["max_hp"])
+            upgrade = HEALTH_UPGRADES.get(current_max)
+            if not upgrade:
+                bot.answer_callback_query(call.id, "سلامتی تو به سقف ۵۰۰ رسیده است.", show_alert=True)
+                return
+            new_max, currency, price = upgrade
+            field = "gems" if currency == "gems" else "souls"
+            if int(row[field]) < price:
+                cur = "جم" if currency == "gems" else "روح"
+                bot.answer_callback_query(call.id, f"برای ارتقا {fmt_num(price)} {cur} لازم داری.", show_alert=True)
+                return
+            added_hp = new_max - current_max
+            conn.execute(
+                f"UPDATE players SET {field}={field}-?, max_hp=?, hp=MIN(?, hp+?) WHERE user_id=?",
+                (price, new_max, new_max, added_hp, uid)
+            )
+            conn.commit()
+        bot.answer_callback_query(call.id, f"💚 ارتقای سلامتی موفق بود؛ حداکثر جان به {new_max} رسید!")
+        nav_save(call.message.chat.id, uid, "section:health", push=False)
+        send_section(call.message.chat.id, "health", uid)
         return
 
     if data[0] == "land":
