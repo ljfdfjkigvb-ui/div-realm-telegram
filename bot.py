@@ -1889,6 +1889,7 @@ def handle_attack(message):
     for troop in troop_rows:
         troop_spec = SOLDIER_TYPES.get(troop['soldier_type'], SOLDIER_TYPES['infantry'])
         soldier_damage += random.randint(*troop_spec['damage'])
+    soldier_damage = round(soldier_damage * 0.70)
     raw_damage = weapon_damage + soldier_damage
     power_bonus = max(0, attacker_stats["power"] - 1) * 2
     defense_bonus = max(0, target_stats["defense"] - 1)
@@ -1906,7 +1907,7 @@ def handle_attack(message):
     if critical_hit:
         damage *= 2
     reward = damage * SOULS_PER_DAMAGE
-    loot = min(max(1, damage // 5), int(t["souls"]))
+    loot = min(max(1, round(damage * 0.27)), int(t["souls"]))
     new_hp = max(0, int(t["hp"]) - damage)
     death_time = now if new_hp <= 0 else 0
     with closing(db()) as conn:
