@@ -385,7 +385,8 @@ def init_db():
                 created_at REAL DEFAULT 0,
                 food INTEGER DEFAULT 0,
                 soldiers INTEGER DEFAULT 0,
-                wins INTEGER DEFAULT 0
+                wins INTEGER DEFAULT 0,
+                disbanded_at REAL DEFAULT 0
             );
             CREATE TABLE IF NOT EXISTS clan_members (
                 user_id INTEGER PRIMARY KEY,
@@ -632,6 +633,87 @@ def init_db():
             CREATE INDEX IF NOT EXISTS idx_admin_gem_transactions_admin
             ON admin_gem_transactions(admin_id, id DESC)
         """)
+        ensure_column(conn, "clan_members", "officer_order", "INTEGER DEFAULT 0")
+        ensure_column(conn, "clans", "disbanded_at", "REAL DEFAULT 0")
+
+        # Preserve unique deputy orders; repair duplicates and legacy rows deterministically.
+        for clan_row in conn.execute(
+            "SELECT DISTINCT clan_id FROM clan_members WHERE role='officer'"
+        ).fetchall():
+            officers = conn.execute(
+                """SELECT user_id, officer_order FROM clan_members
+                   WHERE clan_id=? AND role='officer'
+                   ORDER BY joined_at ASC, user_id ASC""",
+                (clan_row["clan_id"],)
+            ).fetchall()
+
+            used_orders = set()
+            duplicate_rows = []
+            legacy_rows = []
+
+            for officer in officers:
+                value = officer["officer_order"]
+                order = int(value) if value is not None else 0
+
+                if order <= 0:
+                    legacy_rows.append(officer)
+                elif order in used_orders:
+                    duplicate_rows.append((order, officer))
+                else:
+                    used_orders.add(order)
+
+            next_order = max(used_orders, default=0) + 1
+
+            duplicate_rows.sort(
+                key=lambda item: (item[0], item[1]["user_id"])
+            )
+
+            rows_to_assign = [item[1] for item in duplicate_rows] + legacy_rows
+
+            for officer in rows_to_assign:
+                conn.execute(
+                    """UPDATE clan_members
+                       SET officer_order=?
+                       WHERE user_id=? AND clan_id=? AND role='officer'""",
+                    (next_order, officer["user_id"], clan_row["clan_id"])
+                )
+                next_order += 1
+
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS clan_leadership_requests (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                clan_id INTEGER NOT NULL,
+                candidate_id INTEGER NOT NULL,
+                old_leader_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'pending',
+                created_at REAL NOT NULL,
+                expires_at REAL NOT NULL,
+                resolved_at REAL DEFAULT 0,
+                votes_for INTEGER DEFAULT 0,
+                votes_against INTEGER DEFAULT 0
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_clan_leadership_pending
+            ON clan_leadership_requests(clan_id, status);
+
+            CREATE TABLE IF NOT EXISTS clan_leadership_votes (
+                request_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                vote INTEGER NOT NULL,
+                created_at REAL NOT NULL,
+                PRIMARY KEY(request_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS clan_leadership_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                clan_id INTEGER NOT NULL,
+                old_leader_id INTEGER NOT NULL,
+                new_leader_id INTEGER NOT NULL,
+                changed_at REAL NOT NULL,
+                reason TEXT NOT NULL DEFAULT 'succession_vote'
+            );
+        """)
+
         conn.commit()
 
 
@@ -812,30 +894,52 @@ def register_new_player_referral(user):
         )
         conn.commit()
 
-def get_player(user, conn=None):
+def get_player(user, conn=None, track_activity=True):
     own = conn is None
     conn = conn or db()
     try:
-        row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+        row = conn.execute(
+            "SELECT * FROM players WHERE user_id=?",
+            (user.id,)
+        ).fetchone()
+
         if row is None:
-            conn.execute("""
-                INSERT INTO players (user_id, username, first_name, souls, hp, max_hp, land_plots, active_at)
-                VALUES (?, ?, ?, 100000, 100, 100, 1, ?)
-            """, (user.id, user.username or "", user.first_name or "بازیکن", time.time()))
-            conn.commit()
-            row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
+            active_at = time.time() if track_activity else 0
+            conn.execute(
+                """INSERT INTO players
+                   (user_id, username, first_name, souls, hp, max_hp,
+                    land_plots, active_at)
+                   VALUES (?, ?, ?, 100000, 100, 100, 1, ?)""",
+                (
+                    user.id,
+                    user.username or "",
+                    user.first_name or "بازیکن",
+                    active_at
+                )
+            )
         else:
             conn.execute(
-                "UPDATE players SET username=?, first_name=?, active_at=? WHERE user_id=?",
-                (user.username or "", user.first_name or "بازیکن", time.time(), user.id)
+                """UPDATE players
+                   SET username=?, first_name=?,
+                       active_at=CASE WHEN ? THEN ? ELSE active_at END
+                   WHERE user_id=?""",
+                (
+                    user.username or "",
+                    user.first_name or "بازیکن",
+                    1 if track_activity else 0,
+                    time.time(),
+                    user.id
+                )
             )
-            conn.commit()
-            row = conn.execute("SELECT * FROM players WHERE user_id=?", (user.id,)).fetchone()
-        return row
+
+        conn.commit()
+        return conn.execute(
+            "SELECT * FROM players WHERE user_id=?",
+            (user.id,)
+        ).fetchone()
     finally:
         if own:
             conn.close()
-
 
 def refresh_player(user_id):
     with closing(db()) as conn:
@@ -1003,7 +1107,7 @@ def profile_text(row):
 
 
 def send_profile(chat_id, user):
-    get_player(user)
+    get_player(user, track_activity=False)
     row = refresh_player(user.id)
     caption = profile_text(row)
     if getattr(_ui_edit_context, "message", None) is not None:
@@ -1187,9 +1291,14 @@ def global_callback_access_guard(call):
     if call.message:
         with closing(db()) as conn:
             owner=conn.execute("SELECT user_id FROM ui_owners WHERE chat_id=? AND message_id=?",(call.message.chat.id,call.message.message_id)).fetchone()
-        if owner and int(owner["user_id"])!=call.from_user.id:
-            bot.answer_callback_query(call.id,"این منو برای بازیکن دیگری است؛ منوی خودت را با /start باز کن.",show_alert=True)
-            return True
+            if owner and int(owner["user_id"])!=call.from_user.id:
+                bot.answer_callback_query(call.id,"این منو برای بازیکن دیگری است؛ منوی خودت را با /start باز کن.",show_alert=True)
+                return True
+            conn.execute(
+                "UPDATE players SET active_at=? WHERE user_id=?",
+                (time.time(), call.from_user.id)
+            )
+            conn.commit()
     return ContinueHandling()
 
 
@@ -1725,7 +1834,7 @@ def handle_attack(message):
         bot.reply_to(message, "نمی‌تونی به خودت شلیک کنی!")
         return
     get_player(attacker)
-    get_player(target)
+    get_player(target, track_activity=False)
     a = refresh_player(attacker.id)
     t = refresh_player(target.id)
     now = time.time()
@@ -2090,6 +2199,12 @@ def show_admin_gem_bank(chat_id, user_id):
 
 @bot.message_handler(func=lambda m: m.text is not None, content_types=["text"])
 def text_router(message):
+    with closing(db()) as conn:
+        conn.execute(
+            "UPDATE players SET active_at=? WHERE user_id=?",
+            (time.time(), message.from_user.id)
+        )
+        conn.commit()
     text = message.text.strip()
 
     if message.chat.type == "private" and text in ("بانک جم", "مدیریت بانک جم"):
@@ -2784,11 +2899,16 @@ def text_router(message):
     if text in ("دیو شاپ", "دیو انبار", "دیو خزانه", "دیو زمین", "دیو قبیله", "دیو سرباز", "دیو سلامت"):
         open_game_section(message, {"دیو شاپ":"shop", "دیو انبار":"inventory", "دیو خزانه":"vault", "دیو زمین":"farm", "دیو قبیله":"clan", "دیو سرباز":"soldiers", "دیو سلامت":"health"}[text])
         return
+    if text == "دیو خروج قبیله":
+        leave_clan(message)
+        return
     if text.startswith("دیو قبیله ساخت "):
         create_clan(message, text[len("دیو قبیله ساخت "):].strip())
         return
     if text == "دیو معاون":
         promote_clan_officer(message); return
+    if text == "دیو جانشینی":
+        start_clan_succession(message); return
     if text == "دیو جنگ قبیله":
         challenge_clan(message); return
     if text == "دیو دعوت" and message.reply_to_message and message.reply_to_message.from_user:
@@ -3463,6 +3583,191 @@ def upkeep_loop():
 
         time.sleep(60)
 
+def leave_clan(message):
+    uid = message.from_user.id
+    target = (
+        message.reply_to_message.from_user
+        if message.reply_to_message and message.reply_to_message.from_user
+        else None
+    )
+    now = time.time()
+    error = None
+    result = None
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+
+        member = conn.execute(
+            "SELECT clan_id, role FROM clan_members WHERE user_id=?",
+            (uid,)
+        ).fetchone()
+
+        if not member:
+            error = "تو عضو هیچ قبیله‌ای نیستی."
+        else:
+            clan_id = member["clan_id"]
+            role = member["role"]
+            clan = conn.execute(
+                "SELECT id, name, owner_id, COALESCE(disbanded_at,0) AS disbanded_at "
+                "FROM clans WHERE id=?",
+                (clan_id,)
+            ).fetchone()
+
+            if not clan or clan["disbanded_at"]:
+                error = "این قبیله فعال نیست."
+            elif role == "leader" and clan["owner_id"] != uid:
+                error = "اطلاعات رهبری قبیله هماهنگ نیست؛ خروج متوقف شد."
+            elif role == "leader":
+                officers = conn.execute(
+                    """SELECT user_id FROM clan_members
+                       WHERE clan_id=? AND role='officer'
+                       ORDER BY CASE WHEN COALESCE(officer_order,0)>0
+                                     THEN officer_order ELSE 2147483647 END,
+                                joined_at, user_id""",
+                    (clan_id,)
+                ).fetchall()
+
+                if officers:
+                    if not target:
+                        error = "برای انتقال رهبری، روی پیام یکی از معاونان قبیله ریپلای کن و دوباره «دیو خروج قبیله» را بفرست."
+                    elif target.is_bot or target.id == uid or target.id not in {
+                        int(row["user_id"]) for row in officers
+                    }:
+                        error = "برای انتقال رهبری باید روی پیام یکی از معاونان همین قبیله ریپلای کنی."
+                    else:
+                        updated = conn.execute(
+                            """UPDATE clan_members
+                               SET role='leader', officer_order=0
+                               WHERE user_id=? AND clan_id=? AND role='officer'""",
+                            (target.id, clan_id)
+                        )
+                        if updated.rowcount != 1:
+                            error = "وضعیت معاون تغییر کرده است؛ دوباره تلاش کن."
+                        else:
+                            conn.execute(
+                                "UPDATE clans SET owner_id=? WHERE id=? AND owner_id=?",
+                                (target.id, clan_id, uid)
+                            )
+                            if conn.execute(
+                                "SELECT changes()"
+                            ).fetchone()[0] != 1:
+                                error = "انتقال رهبری انجام نشد؛ دوباره تلاش کن."
+                            else:
+                                conn.execute(
+                                    """INSERT INTO clan_leadership_history
+                                       (clan_id,old_leader_id,new_leader_id,changed_at,reason)
+                                       VALUES(?,?,?,?,?)""",
+                                    (clan_id, uid, target.id, now, "leader_voluntary_transfer")
+                                )
+                                conn.execute(
+                                    """UPDATE clan_leadership_requests
+                                       SET status='cancelled', resolved_at=?
+                                       WHERE clan_id=? AND status='pending'""",
+                                    (now, clan_id)
+                                )
+                                conn.execute(
+                                    "DELETE FROM clan_members WHERE user_id=? AND clan_id=?",
+                                    (uid, clan_id)
+                                )
+                                remaining = conn.execute(
+                                    """SELECT user_id FROM clan_members
+                                       WHERE clan_id=? AND role='officer'
+                                       ORDER BY CASE WHEN COALESCE(officer_order,0)>0
+                                                     THEN officer_order ELSE 2147483647 END,
+                                                joined_at, user_id""",
+                                    (clan_id,)
+                                ).fetchall()
+                                for order, officer in enumerate(remaining, 1):
+                                    conn.execute(
+                                        """UPDATE clan_members SET officer_order=?
+                                           WHERE user_id=? AND clan_id=? AND role='officer'""",
+                                        (order, officer["user_id"], clan_id)
+                                    )
+                                result = ("transfer", clan["name"], target.id)
+
+                else:
+                    conn.execute(
+                        """UPDATE clans SET disbanded_at=?
+                           WHERE id=? AND owner_id=? AND COALESCE(disbanded_at,0)=0""",
+                        (now, clan_id, uid)
+                    )
+                    if conn.execute("SELECT changes()").fetchone()[0] != 1:
+                        error = "انحلال قبیله انجام نشد؛ دوباره تلاش کن."
+                    else:
+                        conn.execute(
+                            "DELETE FROM clan_members WHERE clan_id=?",
+                            (clan_id,)
+                        )
+                        conn.execute(
+                            """UPDATE clan_invites SET status='cancelled'
+                               WHERE clan_id=? AND status='pending'""",
+                            (clan_id,)
+                        )
+                        conn.execute(
+                            """UPDATE clan_leadership_requests
+                               SET status='cancelled', resolved_at=?
+                               WHERE clan_id=? AND status='pending'""",
+                            (now, clan_id)
+                        )
+                        conn.execute(
+                            """UPDATE clan_battles SET status='cancelled', resolved_at=?
+                               WHERE status='pending'
+                               AND (attacker_clan=? OR defender_clan=?)""",
+                            (now, clan_id, clan_id)
+                        )
+                        result = ("disband", clan["name"])
+
+            elif role in ("member", "officer"):
+                deleted = conn.execute(
+                    "DELETE FROM clan_members WHERE user_id=? AND clan_id=?",
+                    (uid, clan_id)
+                )
+                if deleted.rowcount != 1:
+                    error = "عضویتت تغییر کرده است؛ دوباره تلاش کن."
+                else:
+                    if role == "officer":
+                        remaining = conn.execute(
+                            """SELECT user_id FROM clan_members
+                               WHERE clan_id=? AND role='officer'
+                               ORDER BY CASE WHEN COALESCE(officer_order,0)>0
+                                             THEN officer_order ELSE 2147483647 END,
+                                        joined_at, user_id""",
+                            (clan_id,)
+                        ).fetchall()
+                        for order, officer in enumerate(remaining, 1):
+                            conn.execute(
+                                """UPDATE clan_members SET officer_order=?
+                                   WHERE user_id=? AND clan_id=? AND role='officer'""",
+                                (order, officer["user_id"], clan_id)
+                            )
+                    result = ("leave", clan["name"])
+            else:
+                error = "نقش عضویت قبیله معتبر نیست."
+
+        if error:
+            conn.rollback()
+        else:
+            conn.commit()
+
+    if error:
+        bot.reply_to(message, "⚠️ " + error)
+    elif result[0] == "transfer":
+        bot.reply_to(
+            message,
+            f"👑 رهبری قبیله <b>{escape(result[1])}</b> به معاون منتخب منتقل شد و تو از قبیله خارج شدی."
+        )
+    elif result[0] == "disband":
+        bot.reply_to(
+            message,
+            f"📦 قبیله <b>{escape(result[1])}</b> منحل و آرشیو شد. تاریخچهٔ جنگ‌ها و سوابق حفظ شدند."
+        )
+    else:
+        bot.reply_to(
+            message,
+            f"🚪 با موفقیت از قبیله <b>{escape(result[1])}</b> خارج شدی."
+        )
+
+
 def create_clan(message, name):
     if not name or len(name) > 24:
         bot.reply_to(message, "نام قبیله باید بین ۱ تا ۲۴ حرف باشد."); return
@@ -3499,15 +3804,396 @@ def invite_to_clan(message):
 
 def promote_clan_officer(message):
     if not message.reply_to_message or not message.reply_to_message.from_user:
-        bot.reply_to(message, "برای انتخاب معاون، روی پیام عضو قبیله ریپلای کن و بنویس دیو معاون."); return
+        bot.reply_to(message, "برای انتخاب معاون، روی پیام عضو قبیله ریپلای کن و بنویس دیو معاون.")
+        return
+
     target = message.reply_to_message.from_user
+    if target.is_bot or target.id == message.from_user.id:
+        bot.reply_to(message, "این بازیکن برای معاونت قابل انتخاب نیست.")
+        return
+
+    next_order = None
+    error = None
+
     with closing(db()) as conn:
-        owner = conn.execute("SELECT clan_id,role FROM clan_members WHERE user_id=?", (message.from_user.id,)).fetchone()
-        member = conn.execute("SELECT clan_id,role FROM clan_members WHERE user_id=?", (target.id,)).fetchone()
-        if not owner or owner['role'] != 'leader' or not member or member['clan_id'] != owner['clan_id']:
-            bot.reply_to(message, "فقط رئیس می‌تواند یکی از اعضای قبیله خودش را معاون کند."); return
-        conn.execute("UPDATE clan_members SET role='officer' WHERE user_id=?", (target.id,)); conn.commit()
-    bot.reply_to(message, f"⭐ {escape(target.first_name or 'بازیکن')} به‌عنوان معاون قبیله انتخاب شد.")
+        conn.execute("BEGIN IMMEDIATE")
+
+        owner = conn.execute(
+            "SELECT clan_id, role FROM clan_members WHERE user_id=?",
+            (message.from_user.id,)
+        ).fetchone()
+
+        member = conn.execute(
+            "SELECT clan_id, role FROM clan_members WHERE user_id=?",
+            (target.id,)
+        ).fetchone()
+
+        if not owner or owner["role"] != "leader" or not member or member["clan_id"] != owner["clan_id"]:
+            error = "فقط رهبر می‌تواند یکی از اعضای قبیلهٔ خودش را معاون کند."
+        elif member["role"] == "officer":
+            error = "این بازیکن از قبل معاون قبیله است."
+        elif member["role"] == "leader":
+            error = "رهبر قبیله نمی‌تواند دوباره معاون شود."
+        else:
+            officers = conn.execute(
+                """SELECT user_id, officer_order FROM clan_members
+                   WHERE clan_id=? AND role='officer'
+                   ORDER BY CASE WHEN COALESCE(officer_order,0)>0
+                                 THEN officer_order ELSE 2147483647 END,
+                            joined_at ASC, user_id ASC""",
+                (owner["clan_id"],)
+            ).fetchall()
+
+            if len(officers) >= 3:
+                error = "ظرفیت معاونان تکمیل است؛ هر قبیله حداکثر ۳ معاون دارد."
+            else:
+                next_order = max(
+                    (
+                        int(row["officer_order"])
+                        for row in officers
+                        if row["officer_order"] is not None
+                        and int(row["officer_order"]) > 0
+                    ),
+                    default=0
+                ) + 1
+
+                updated = conn.execute(
+                    """UPDATE clan_members
+                       SET role='officer', officer_order=?
+                       WHERE user_id=? AND clan_id=? AND role='member'""",
+                    (next_order, target.id, owner["clan_id"])
+                )
+
+                if updated.rowcount != 1:
+                    error = "وضعیت عضویت بازیکن تغییر کرده است؛ دوباره تلاش کن."
+                    conn.rollback()
+                else:
+                    conn.commit()
+
+        if error:
+            conn.rollback()
+
+    if error:
+        bot.reply_to(message, error)
+        return
+
+    bot.reply_to(
+        message,
+        f"⭐ <b>{escape(target.first_name or 'بازیکن')}</b> به‌عنوان معاون شمارهٔ {next_order} قبیله انتخاب شد."
+    )
+
+def start_clan_succession(message):
+    uid = message.from_user.id
+    now = time.time()
+    cutoff = now - 7 * 86400
+    request_id = None
+    candidate_name = message.from_user.first_name or "معاون"
+    leader_name = "رهبر قبیله"
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        member = conn.execute(
+            "SELECT clan_id, role, officer_order FROM clan_members WHERE user_id=?",
+            (uid,)
+        ).fetchone()
+
+        if not member or member["role"] != "officer":
+            bot.reply_to(message, "⚠️ فقط معاونان قبیله می‌توانند درخواست جانشینی ثبت کنند.")
+            return
+
+        clan_id = member["clan_id"]
+        clan = conn.execute(
+            "SELECT id, name, owner_id FROM clans WHERE id=?",
+            (clan_id,)
+        ).fetchone()
+        if not clan:
+            bot.reply_to(message, "قبیله پیدا نشد.")
+            return
+
+        leader = conn.execute(
+            """SELECT m.user_id, p.active_at, p.first_name
+               FROM clan_members m
+               JOIN players p ON p.user_id=m.user_id
+               WHERE m.clan_id=? AND m.role='leader'""",
+            (clan_id,)
+        ).fetchone()
+
+        if (
+            not leader
+            or clan["owner_id"] != leader["user_id"]
+            or float(leader["active_at"] or 0) <= 0
+            or float(leader["active_at"] or 0) > cutoff
+        ):
+            bot.reply_to(
+                message,
+                "⚠️ وضعیت رهبر یا مالکیت قبیله معتبر نیست؛ ابتدا باید اطلاعات رهبری بررسی شود."
+            )
+            return
+
+        pending = conn.execute(
+            """SELECT id FROM clan_leadership_requests
+               WHERE clan_id=? AND status='pending' AND expires_at>?""",
+            (clan_id, now)
+        ).fetchone()
+        if pending:
+            bot.reply_to(message, "📩 برای این قبیله یک رأی‌گیری جانشینی در حال برگزاری است.")
+            return
+
+        conn.execute(
+            """UPDATE clan_leadership_requests SET status='expired', resolved_at=?
+               WHERE clan_id=? AND status='pending' AND expires_at<=?""",
+            (now, clan_id, now)
+        )
+
+        first_officer = conn.execute(
+            """SELECT user_id FROM clan_members
+               WHERE clan_id=? AND role='officer'
+               ORDER BY CASE WHEN COALESCE(officer_order,0)>0
+                             THEN officer_order ELSE 2147483647 END,
+                        joined_at ASC, user_id ASC
+               LIMIT 1""",
+            (clan_id,)
+        ).fetchone()
+
+        if not first_officer or first_officer["user_id"] != uid:
+            bot.reply_to(message, "⭐ فعلاً معاون ارشدترِ واجد شرایط اولویت ثبت درخواست را دارد.")
+            return
+
+        cur = conn.execute(
+            """INSERT INTO clan_leadership_requests
+               (clan_id,candidate_id,old_leader_id,status,created_at,expires_at)
+               VALUES(?,?,?,'pending',?,?)""",
+            (clan_id, uid, leader["user_id"], now, now + 86400)
+        )
+        request_id = cur.lastrowid
+        leader_name = leader["first_name"] or leader_name
+        conn.commit()
+
+    kb = types.InlineKeyboardMarkup()
+    kb.row(
+        types.InlineKeyboardButton(
+            "✅ موافقم",
+            callback_data=f"clan:succession:vote:{request_id}:1"
+        ),
+        types.InlineKeyboardButton(
+            "❌ مخالفم",
+            callback_data=f"clan:succession:vote:{request_id}:0"
+        )
+    )
+    bot.reply_to(
+        message,
+        f"👑 <b>درخواست جانشینی قبیله</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"🏰 قبیله: <b>{escape(clan['name'])}</b>\n"
+        f"👤 رهبر فعلی: <b>{escape(leader_name)}</b>\n"
+        f"⭐ نامزد جانشینی: <b>{escape(candidate_name)}</b>\n"
+        f"⏳ مهلت رأی‌گیری: <b>۲۴ ساعت</b>\n"
+        f"━━━━━━━━━━━━━━━━━━\n"
+        f"📊 برای تصویب، رأی موافق باید از نصف کل اعضای قبیله بیشتر باشد.",
+        reply_markup=kb
+    )
+
+
+def vote_clan_succession(call, request_id, vote):
+    uid = call.from_user.id
+    now = time.time()
+    cutoff = now - 7 * 86400
+    result_message = None
+
+    if vote not in (0, 1):
+        bot.answer_callback_query(call.id, "رأی نامعتبر است.", show_alert=True)
+        return
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        req = conn.execute(
+            "SELECT * FROM clan_leadership_requests WHERE id=?",
+            (request_id,)
+        ).fetchone()
+
+        if not req or req["status"] != "pending":
+            bot.answer_callback_query(call.id, "این رأی‌گیری فعال نیست.", show_alert=True)
+            return
+
+        if now >= req["expires_at"]:
+            conn.execute(
+                "UPDATE clan_leadership_requests SET status='expired', resolved_at=? WHERE id=?",
+                (now, request_id)
+            )
+            conn.commit()
+            bot.answer_callback_query(call.id, "مهلت رأی‌گیری تمام شده است.", show_alert=True)
+            return
+
+        voter = conn.execute(
+            "SELECT 1 FROM clan_members WHERE clan_id=? AND user_id=?",
+            (req["clan_id"], uid)
+        ).fetchone()
+        if not voter:
+            bot.answer_callback_query(call.id, "فقط اعضای همین قبیله حق رأی دارند.", show_alert=True)
+            return
+
+        leader = conn.execute(
+            """SELECT m.user_id, p.active_at
+               FROM clan_members m
+               JOIN players p ON p.user_id=m.user_id
+               WHERE m.clan_id=? AND m.role='leader'""",
+            (req["clan_id"],)
+        ).fetchone()
+
+        clan_owner = conn.execute(
+            "SELECT owner_id FROM clans WHERE id=?",
+            (req["clan_id"],)
+        ).fetchone()
+
+        if (
+            not leader
+            or leader["user_id"] != req["old_leader_id"]
+            or not clan_owner
+            or clan_owner["owner_id"] != req["old_leader_id"]
+            or float(leader["active_at"] or 0) <= 0
+            or float(leader["active_at"] or 0) > cutoff
+        ):
+            conn.execute(
+                "UPDATE clan_leadership_requests SET status='cancelled', resolved_at=? WHERE id=?",
+                (now, request_id)
+            )
+            conn.commit()
+            bot.answer_callback_query(call.id, "رهبر دوباره فعال شده یا وضعیت رهبری تغییر کرده؛ درخواست لغو شد.", show_alert=True)
+            return
+
+        candidate = conn.execute(
+            """SELECT user_id FROM clan_members
+               WHERE clan_id=? AND user_id=? AND role='officer'""",
+            (req["clan_id"], req["candidate_id"])
+        ).fetchone()
+
+        first_officer = conn.execute(
+            """SELECT user_id FROM clan_members
+               WHERE clan_id=? AND role='officer'
+               ORDER BY CASE WHEN COALESCE(officer_order,0)>0
+                             THEN officer_order ELSE 2147483647 END,
+                        joined_at ASC, user_id ASC
+               LIMIT 1""",
+            (req["clan_id"],)
+        ).fetchone()
+
+        if not candidate or not first_officer or first_officer["user_id"] != req["candidate_id"]:
+            conn.execute(
+                "UPDATE clan_leadership_requests SET status='cancelled', resolved_at=? WHERE id=?",
+                (now, request_id)
+            )
+            conn.commit()
+            bot.answer_callback_query(call.id, "نامزد دیگر شرایط جانشینی را ندارد؛ درخواست لغو شد.", show_alert=True)
+            return
+
+        try:
+            conn.execute(
+                "INSERT INTO clan_leadership_votes(request_id,user_id,vote,created_at) VALUES(?,?,?,?)",
+                (request_id, uid, vote, now)
+            )
+        except sqlite3.IntegrityError:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "قبلاً رأی خود را ثبت کرده‌ای.", show_alert=True)
+            return
+
+        counts = conn.execute(
+            """SELECT
+                 SUM(CASE WHEN v.vote=1 THEN 1 ELSE 0 END) AS yes_count,
+                 SUM(CASE WHEN v.vote=0 THEN 1 ELSE 0 END) AS no_count
+               FROM clan_leadership_votes v
+               JOIN clan_members m
+                 ON m.user_id=v.user_id AND m.clan_id=?
+               WHERE v.request_id=?""",
+            (req["clan_id"], request_id)
+        ).fetchone()
+        total_members = conn.execute(
+            "SELECT COUNT(*) FROM clan_members WHERE clan_id=?",
+            (req["clan_id"],)
+        ).fetchone()[0]
+
+        if total_members <= 0:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "اعضای قبیله معتبر نیستند؛ رأی‌گیری لغو شد.", show_alert=True)
+            return
+        yes_count = counts["yes_count"] or 0
+        no_count = counts["no_count"] or 0
+
+        conn.execute(
+            "UPDATE clan_leadership_requests SET votes_for=?, votes_against=? WHERE id=?",
+            (yes_count, no_count, request_id)
+        )
+
+        if yes_count * 2 > total_members:
+            old_leader_update = conn.execute(
+                """UPDATE clan_members SET role='member', officer_order=0
+                   WHERE clan_id=? AND user_id=? AND role='leader'""",
+                (req["clan_id"], req["old_leader_id"])
+            )
+            if old_leader_update.rowcount != 1:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id,
+                    "انتقال انجام نشد؛ وضعیت رهبر قبلی تغییر کرده است.",
+                    show_alert=True
+                )
+                return
+
+            new_leader_update = conn.execute(
+                """UPDATE clan_members SET role='leader', officer_order=0
+                   WHERE clan_id=? AND user_id=? AND role='officer'""",
+                (req["clan_id"], req["candidate_id"])
+            )
+            if new_leader_update.rowcount != 1:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id,
+                    "انتقال انجام نشد؛ وضعیت معاون منتخب تغییر کرده است.",
+                    show_alert=True
+                )
+                return
+
+            owner_update = conn.execute(
+                "UPDATE clans SET owner_id=? WHERE id=? AND owner_id=?",
+                (req["candidate_id"], req["clan_id"], req["old_leader_id"])
+            )
+            if owner_update.rowcount != 1:
+                conn.rollback()
+                bot.answer_callback_query(
+                    call.id,
+                    "انتقال انجام نشد؛ مالکیت قبیله تغییر کرده است.",
+                    show_alert=True
+                )
+                return
+            conn.execute(
+                """INSERT INTO clan_leadership_history
+                   (clan_id,old_leader_id,new_leader_id,changed_at,reason)
+                   VALUES(?,?,?,?,?)""",
+                (req["clan_id"], req["old_leader_id"], req["candidate_id"], now, "succession_vote")
+            )
+            conn.execute(
+                """UPDATE clan_leadership_requests
+                   SET status='cancelled', resolved_at=?
+                   WHERE clan_id=? AND status='pending' AND id<>?""",
+                (now, req["clan_id"], request_id)
+            )
+            conn.execute(
+                """UPDATE clan_leadership_requests
+                   SET status='approved', resolved_at=?, votes_for=?, votes_against=?
+                   WHERE id=?""",
+                (now, yes_count, no_count, request_id)
+            )
+            result_message = (
+                f"👑 <b>رهبری قبیله منتقل شد!</b>\n"
+                f"✅ رأی موافق: <b>{yes_count}</b> از <b>{total_members}</b> عضو\n"
+                f"❌ رأی مخالف: <b>{no_count}</b>\n"
+                f"⭐ نامزد جانشینی اکنون رهبر جدید قبیله است."
+            )
+
+        conn.commit()
+
+    bot.answer_callback_query(call.id, "رأی تو ثبت شد. سپاس از مشارکتت.")
+    if result_message:
+        bot.send_message(call.message.chat.id, result_message)
 
 
 def challenge_clan(message):
@@ -4305,7 +4991,7 @@ def buy_armor(call, key, uid):
 def expansion_callback(call):
     data = call.data.split(":")
     uid = call.from_user.id
-    if not (data[0] == "gem_bank" and len(data) > 1):
+    if data[:2] != ["clan", "succession"] and not (data[0] == "gem_bank" and len(data) > 1):
         get_player(call.from_user)
     if data[0] == "gem_bank" and len(data) > 1:
         action = data[1]
@@ -5022,22 +5708,192 @@ def expansion_callback(call):
     if data[0] == "clanwar":
         resolve_clan_battle(call,int(data[2]),data[1]=="accept"); return
     if data[0] == "clan":
+        if len(data) >= 5 and data[1] == "succession" and data[2] == "vote":
+            try:
+                request_id = int(data[3])
+                vote = int(data[4])
+                if vote not in (0, 1):
+                    raise ValueError
+            except (ValueError, IndexError):
+                bot.answer_callback_query(call.id, "درخواست رأی نامعتبر است.", show_alert=True)
+                return
+            vote_clan_succession(call, request_id, vote)
+            return
         if data[1] == "how":
             bot.answer_callback_query(call.id,"برای ساخت: دیو قبیله ساخت نام قبیله",show_alert=True); return
         if data[1] == "rank":
             with closing(db()) as conn:
-                rows=conn.execute("SELECT name,wins,soldiers FROM clans ORDER BY wins DESC,soldiers DESC LIMIT 10").fetchall()
-            msg="🏆 <b>قبیله‌های برتر</b>\n"+"\n".join(f"{i}. {escape(r['name'])} — پیروزی {r['wins']} | سرباز {r['soldiers']}" for i,r in enumerate(rows,1))
-            bot.answer_callback_query(call.id); bot.send_message(call.message.chat.id,msg); return
-        if data[1] == "join":
-            invite_id=int(data[2])
+                rows = conn.execute("""
+                    SELECT c.id, c.name, c.wins, c.soldiers,
+                           COUNT(m.user_id) AS member_count
+                    FROM clans c
+                    LEFT JOIN clan_members m ON m.clan_id = c.id
+                    WHERE COALESCE(c.disbanded_at, 0) = 0
+                    GROUP BY c.id
+                    ORDER BY c.wins DESC, c.soldiers DESC, member_count DESC
+                    LIMIT 10
+                """).fetchall()
+
+            msg = ["🏆 <b>قبیله‌های برتر</b>", "━━━━━━━━━━━━━━━━━━"]
+            kb = types.InlineKeyboardMarkup()
+            for i, row in enumerate(rows, 1):
+                msg.append(
+                    f"{i}. <b>{escape(row['name'])}</b> — "
+                    f"🏆 {row['wins']} پیروزی | 👥 {row['member_count']} عضو"
+                )
+                kb.add(types.InlineKeyboardButton(
+                    f"🏰 مشاهدهٔ {row['name']}",
+                    callback_data=f"clan:view:{row['id']}:0"
+                ))
+            if not rows:
+                msg.append("هنوز قبیله‌ای ساخته نشده است.")
+            kb.add(types.InlineKeyboardButton("🔙 بازگشت", callback_data="nav:back"))
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, "\n".join(msg), reply_markup=kb)
+            return
+
+        if data[1] == "view":
+            try:
+                clan_id = int(data[2])
+                page = max(0, int(data[3])) if len(data) > 3 else 0
+            except (ValueError, IndexError):
+                bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+                return
+
+            page_size = 10
             with closing(db()) as conn:
-                inv=conn.execute("SELECT * FROM clan_invites WHERE id=? AND invitee=? AND status='pending'",(invite_id,uid)).fetchone()
-                if not inv or conn.execute("SELECT 1 FROM clan_members WHERE user_id=?",(uid,)).fetchone():
-                    bot.answer_callback_query(call.id,"دعوت معتبر نیست یا قبلاً عضو قبیله‌ای.",show_alert=True); return
-                conn.execute("INSERT INTO clan_members(user_id,clan_id,role,joined_at) VALUES(?,?,'member',?)",(uid,inv['clan_id'],time.time()))
-                conn.execute("UPDATE clan_invites SET status='accepted' WHERE id=?",(invite_id,)); conn.commit()
-            bot.answer_callback_query(call.id,"به قبیله پیوستی!"); bot.send_message(call.message.chat.id,"🏰 با موفقیت عضو قبیله شدی."); return
+                clan = conn.execute(
+                    "SELECT id, name, owner_id, wins, soldiers, COALESCE(disbanded_at,0) AS disbanded_at FROM clans WHERE id=?",
+                    (clan_id,)
+                ).fetchone()
+                if not clan:
+                    bot.answer_callback_query(call.id, "این قبیله دیگر وجود ندارد.", show_alert=True)
+                    return
+
+                members = conn.execute("""
+                    SELECT m.user_id, m.role, p.first_name, p.username
+                    FROM clan_members m
+                    LEFT JOIN players p ON p.user_id = m.user_id
+                    WHERE m.clan_id = ?
+                    ORDER BY CASE m.role
+                        WHEN 'leader' THEN 0
+                        WHEN 'officer' THEN 1
+                        ELSE 2
+                    END, COALESCE(p.first_name, '')
+                """, (clan_id, clan["disbanded_at"])).fetchall()
+
+            total = len(members)
+            pages = max(1, (total + page_size - 1) // page_size)
+            page = min(page, pages - 1)
+            start = page * page_size
+            shown = members[start:start + page_size]
+
+            role_names = {
+                "leader": "👑 رهبر",
+                "officer": "⭐ معاون",
+                "member": "⚔️ عضو"
+            }
+            leader = next((m for m in members if m["role"] == "leader"), None)
+            leader_name = (leader["first_name"] if leader else None) or "نامشخص"
+
+            lines = [
+                f"🏰 <b>{escape(clan['name'])}</b>",
+                *([ "📦 <b>این قبیله منحل و آرشیو شده است.</b>" ] if clan["disbanded_at"] else []),
+                "━━━━━━━━━━━━━━━━━━",
+                f"👑 رهبر: <b>{escape(leader_name)}</b>",
+                f"👥 تعداد اعضا: <b>{total}</b>",
+                f"🏆 پیروزی قبیله: <b>{clan['wins']}</b>",
+                f"🪖 سربازان قبیله: <b>{clan['soldiers']}</b>",
+                "━━━━━━━━━━━━━━━━━━",
+                f"📜 <b>اعضای قبیله — صفحه {page + 1} از {pages}</b>"
+            ]
+
+            kb = types.InlineKeyboardMarkup()
+            for member in shown:
+                name = (member["first_name"] or "بازیکن").strip()
+                role = role_names.get(member["role"], "⚔️ عضو")
+                username = (member["username"] or "").strip().lstrip("@")
+                profile_url = (
+                    f"https://t.me/{username}"
+                    if username else f"tg://user?id={int(member['user_id'])}"
+                )
+                lines.append(f"• {role}: <b>{escape(name)}</b>")
+                kb.add(types.InlineKeyboardButton(
+                    f"{role} | {name[:35]}",
+                    url=profile_url
+                ))
+
+            if not members:
+                lines.append("هنوز عضوی در این قبیله ثبت نشده است.")
+
+            nav_buttons = []
+            if page > 0:
+                nav_buttons.append(types.InlineKeyboardButton(
+                    "⬅️ صفحهٔ قبل",
+                    callback_data=f"clan:view:{clan_id}:{page - 1}"
+                ))
+            if page + 1 < pages:
+                nav_buttons.append(types.InlineKeyboardButton(
+                    "صفحهٔ بعد ➡️",
+                    callback_data=f"clan:view:{clan_id}:{page + 1}"
+                ))
+            if nav_buttons:
+                kb.row(*nav_buttons)
+            kb.add(types.InlineKeyboardButton("🔙 بازگشت به قبیله‌ها", callback_data="clan:rank"))
+
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, "\n".join(lines), reply_markup=kb)
+            return
+        if data[1] == "join":
+            try:
+                invite_id = int(data[2])
+            except (ValueError, IndexError):
+                bot.answer_callback_query(call.id, "دعوت نامعتبر است.", show_alert=True)
+                return
+
+            error = None
+            with closing(db()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                inv = conn.execute(
+                    """SELECT i.*, c.disbanded_at
+                       FROM clan_invites i
+                       JOIN clans c ON c.id = i.clan_id
+                       WHERE i.id=? AND i.invitee=? AND i.status='pending'""",
+                    (invite_id, uid)
+                ).fetchone()
+
+                if not inv or inv["disbanded_at"]:
+                    error = "دعوت معتبر نیست یا قبیله منحل شده است."
+                elif conn.execute(
+                    "SELECT 1 FROM clan_members WHERE user_id=?", (uid,)
+                ).fetchone():
+                    error = "تو هم‌اکنون عضو یک قبیله هستی."
+                else:
+                    conn.execute(
+                        """INSERT INTO clan_members
+                           (user_id,clan_id,role,joined_at)
+                           VALUES(?,?,'member',?)""",
+                        (uid, inv["clan_id"], time.time())
+                    )
+                    updated = conn.execute(
+                        """UPDATE clan_invites SET status='accepted'
+                           WHERE id=? AND invitee=? AND status='pending'""",
+                        (invite_id, uid)
+                    )
+                    if updated.rowcount != 1:
+                        error = "این دعوت قبلاً استفاده یا لغو شده است."
+
+                if error:
+                    conn.rollback()
+                else:
+                    conn.commit()
+
+            if error:
+                bot.answer_callback_query(call.id, error, show_alert=True)
+                return
+            bot.answer_callback_query(call.id, "به قبیله پیوستی!")
+            bot.send_message(call.message.chat.id, "🏰 با موفقیت عضو قبیله شدی.")
+            return
 
 
 def use_heal(message):
