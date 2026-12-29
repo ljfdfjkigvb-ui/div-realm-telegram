@@ -1193,11 +1193,13 @@ def fmt_num(value):
 
 
 def game_header(title, subtitle=None):
-    text = f"⚜️ <b>{escape(str(title))}</b> ⚜️\n━━━━━━━━━━━━━━━━━━"
+    text = (
+        f"⚜️ <b>{escape(str(title))}</b> ⚜️\n"
+        "━━━━━━━━━━━━━━━━━━━━"
+    )
     if subtitle:
-        text += f"\n{escape(str(subtitle))}"
+        text += f"\n✧ {escape(str(subtitle))}"
     return text + "\n\n"
-
 
 def safe_name(row):
     # Battle reports show display names only: never usernames or numeric IDs.
@@ -1208,39 +1210,49 @@ def profile_text(row):
     level = int(row["level"])
     progress = float(row["level_souls"] or 0)
     death_time = float(row["death_time"] or 0)
+
     if int(row["hp"]) <= 0 or death_time:
         seconds_left = max(
             0, REVIVE_SECONDS - int(time.time() - death_time)
         ) if death_time else REVIVE_SECONDS
         minutes_left = (seconds_left + 59) // 60
-        life_status = f"🔴 وضعیت: <b>مرده</b> | ⏳ احیا تا <b>{minutes_left} دقیقه دیگر</b>\n"
+        life_status = (
+            f"🔴 <b>در وضعیت احیا</b>\n"
+            f"⏳ زمان باقی‌مانده: <b>{minutes_left} دقیقه</b>"
+        )
     else:
-        life_status = "🟢 وضعیت: <b>زنده</b>\n"
+        life_status = "🟢 <b>زنده و آماده نبرد</b>"
 
     selected_title = achievement_title_text(int(row["user_id"]))
-    return (
-        "👹 <b>شناسنامه جنگجوی دیو</b> 👹\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"👤 نام: <b>{escape((row['first_name'] or 'بازیکن').strip())}</b>\n"
-        + (f"👑 عنوان: <b>{escape(selected_title)}</b>\n" if selected_title else "")
-        + "━━━━━━━━━━━━━━━━━━\n"
-        f"⭐ سطح: <b>{level}</b>  |  ✨ پیشرفت لول: <b>{fmt_num(progress)}/{LEVEL_SOULS}</b> روح\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        + life_status
-        + f"💚 جان: <b>{row['hp']}/{row['max_hp']}</b>\n"
-        f"🩸 هیل: <b>{row['heals']}</b>\n"
-        f"⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n"
-        f"🛡 زره: <b>{escape(row['armor'])}</b>\n"
-        f"🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>\n"
-        f"🌾 زمین: <b>{row['land_plots']}</b> | 🌱 گندم: <b>{row['wheat']}</b>\n"
-        f"🍖 غذا: <b>{row['food']}</b> | 🪖 سرباز: <b>{row['soldiers']}</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
-        f"🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
-        f"💎 جم: <b>{fmt_num(row['gems'])}</b>\n"
-        "━━━━━━━━━━━━━━━━━━"
-    )
+    name = escape(str(row["first_name"] or "بازیکن").strip())
 
+    return (
+        game_header("شناسنامه جنگجوی قلمرو دیو", "پرونده و وضعیت بازیکن")
+        + "╭━━━ 👤 <b>هویت جنگجو</b> ━━━╮\n"
+        + f"│ نام: <b>{name}</b>\n"
+        + (f"│ 👑 عنوان: <b>{escape(str(selected_title))}</b>\n"
+           if selected_title else "")
+        + "╰━━━━━━━━━━━━━━━━━━╯\n\n"
+        + "╭━━━ ⭐ <b>سطح و وضعیت</b> ━━━╮\n"
+        + f"│ سطح: <b>{level}</b>\n"
+        + f"│ پیشرفت: <b>{fmt_num(progress)} / {LEVEL_SOULS}</b> روح\n"
+        + f"│ {life_status}\n"
+        + "╰━━━━━━━━━━━━━━━━━━╯\n\n"
+        + "╭━━━ ⚔️ <b>آمادگی نبرد</b> ━━━╮\n"
+        + f"│ 💚 جان: <b>{row['hp']} / {row['max_hp']}</b>\n"
+        + f"│ 🩸 هیل: <b>{row['heals']}</b>\n"
+        + f"│ ⚔️ سلاح: <b>{escape(str(row['weapon']))}</b>\n"
+        + f"│ 🛡 زره: <b>{escape(str(row['armor']))}</b>\n"
+        + f"│ 🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>\n"
+        + "╰━━━━━━━━━━━━━━━━━━╯\n\n"
+        + "╭━━━ 🌾 <b>دارایی و منابع</b> ━━━╮\n"
+        + f"│ زمین: <b>{row['land_plots']}</b>  |  گندم: <b>{row['wheat']}</b>\n"
+        + f"│ غذا: <b>{row['food']}</b>  |  سرباز: <b>{row['soldiers']}</b>\n"
+        + f"│ 👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
+        + f"│ 🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
+        + f"│ 💎 جم: <b>{fmt_num(row['gems'])}</b>\n"
+        + "╰━━━━━━━━━━━━━━━━━━╯"
+    )
 
 def send_profile(chat_id, user):
     get_player(user, track_activity=False)
@@ -1271,9 +1283,9 @@ def send_profile(chat_id, user):
 def send_menu(chat_id, name="جنگجو"):
     bot.send_message(
         chat_id,
-        f"👹 <b>به قلمرو تاریک دیو خوش آمدی، {name}!</b>\n\n"
-        "از منوی زیر بخش موردنظرت رو انتخاب کن.\n"
-        "برای دیدن شناسنامه‌ات بنویس: <code>دیو من</code>",
+        game_header("قلمرو تاریک دیو", f"خوش آمدی، {name}؛ جنگجوی تازه‌وارد")
+        + "از منوی زیر، مسیر ماجراجویی خودت را انتخاب کن.\n"
+        "✧ برای مشاهده شناسنامه و دارایی‌هایت بنویس: <code>دیو من</code>",
         reply_markup=main_keyboard(bot.get_chat(chat_id).type)
     )
 
@@ -1304,9 +1316,8 @@ def help_command(message):
 def show_help(chat_id):
     ui_send_text(
         chat_id,
-        "📖 <b>راهنمای قلمرو دیو</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        "👹 برای دیدن پروفایل: <code>دیو من</code>\n"
+        game_header("راهنمای قلمرو دیو", "قوانین و راهنمای آغاز بازی")
+        + "👹 برای دیدن پروفایل: <code>دیو من</code>\n"
         "🎁 هر حساب فقط در اولین ثبت‌نام ۱۰۰٬۰۰۰ روح هدیه می‌گیرد.\n"
         "⚔️ برای حمله در گروه، روی پیام بازیکن ریپلای کن و بنویس:\n"
         " <code>دیو دیو</code> یا <code>دیو شلیک</code>\n"
@@ -1320,7 +1331,7 @@ def show_help(chat_id):
         "🌱 در زمین گندم (۶ساعت)، سبزیجات (۱۲ساعت) و ذرت (۱۸ساعت) بکار و برداشت کن.\n"
         "🪖 سربازها هر ۱۲ ساعت غذا مصرف می‌کنند؛ ۴۸ ساعت بی‌غذایی باعث فرارشان می‌شود.\n"
         "🏰 ساخت قبیله: دیو قبیله ساخت نام | معاون: ریپلای + دیو معاون | جنگ: ریپلای به عضو رقیب + دیو جنگ قبیله.\n"
-        "💚 حداکثر جان را تا ۴۰۰ ارتقا بده؛ مراحل اولیه با روح و مراحل بالاتر با جم.\n"
+        "💚 حداکثر جان را تا ۵۰۰ ارتقا بده؛ مراحل اولیه با روح و مراحل بالاتر با جم.\n"
         "🩸 هیل، ۳۰ جان اضافه می‌کند.\n"
         "💎 بسته خرید: ۱۰۰۰ جم = ۵۰٬۰۰۰ تومان\n"
         "━━━━━━━━━━━━━━━━━━\n"
@@ -1491,9 +1502,10 @@ def economy_callback(call):
         bot.answer_callback_query(call.id, "مقدار جم را وارد کن.")
         bot.send_message(
             call.message.chat.id,
-            f"💎 چند جم می‌خواهی تبدیل کنی؟\n"
-            f"موجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
-            "هر ۱ جم = ۱۰۰۰ روح\nفقط عدد را بفرست."
+            game_header("تبدیل جم به روح", "تبدیل دارایی‌های جادویی")
+            + f"💎 موجودی فعلی: <b>{fmt_num(balance)}</b> جم\n"
+            + "🔄 نرخ تبدیل: <b>هر ۱ جم = ۱۰۰۰ روح</b>\n"
+            + "✍️ مقدار موردنظر را به‌صورت عددی بفرست."
         )
         return
 
@@ -1510,9 +1522,10 @@ def economy_callback(call):
         bot.answer_callback_query(call.id, "مبلغ را وارد کن.")
         bot.send_message(
             call.message.chat.id,
-            "🏛️ <b>دیو خزانه</b>\n"
-            + ("مقدار GP برای واریز را به‌صورت عددی بفرست." if action == "deposit"
-               else "مقدار GP برای برداشت را به‌صورت عددی بفرست.")
+            game_header("خزانهٔ قلمرو دیو", "مدیریت ذخیرهٔ روح")
+            + ("📥 مقدار GP برای واریز را به‌صورت عددی بفرست."
+               if action == "deposit"
+               else "📤 مقدار GP برای برداشت را به‌صورت عددی بفرست.")
         )
         return
 
@@ -1802,7 +1815,7 @@ def begin_purchase_for_user(chat_id, user):
         conn.commit()
     bot.send_message(
         chat_id,
-        "💎 <b>خرید جم با مبلغ دلخواه</b>\n━━━━━━━━━━━━━━━━━━\n"
+        game_header("خرید جم", "افزایش ذخیرهٔ جادویی جنگجو") +
         "هرچقدر پول پرداخت کنید، به همان نسبت جم برایتان واریز می‌شود.\n"
         "💰 نرخ تبدیل: هر ۵۰٬۰۰۰ تومان = ۱٬۰۰۰ جم\n"
         f"💳 شماره کارت: <code>{CARD_NUMBER}</code>\n👤 به نام: <b>{CARD_OWNER}</b>\n"
@@ -1874,8 +1887,8 @@ def main_menu_callback(call):
             ).fetchall()
 
         lines = [
-            "🎁 <b>دعوت دوستان به قلمرو دیو</b>",
-            "━━━━━━━━━━━━━━━━━━",
+            game_header("دعوت دوستان", "گسترش قلمرو و دریافت پاداش").rstrip(),
+            "━━━━━━━━━━━━━━━━━━━━",
             f"👥 دعوت‌های موفق تو: <b>{count}</b>",
             "",
             "🔗 لینک اختصاصی تو:",
@@ -1910,7 +1923,7 @@ def main_menu_callback(call):
                 "SELECT first_name, username, user_id, level, xp, wins FROM players "
                 "ORDER BY level DESC, xp DESC, wins DESC LIMIT 10"
             ).fetchall()
-        lines = ["🏆 <b>ده جنگجوی برتر</b>", "━━━━━━━━━━━━━━━━━━"]
+        lines = [game_header("ده جنگجوی برتر", "تالار افتخار جنگجویان").rstrip()]
         for i, row in enumerate(rows, 1):
             name = escape(row["first_name"] or "بازیکن")
             profile_link = f"tg://user?id={int(row['user_id'])}"
@@ -2048,9 +2061,8 @@ def handle_attack(message):
         conn.commit()
     target_max_hp = int(t["max_hp"])
     text = (
-        "⚔️ <b>گزارش نبرد قلمرو دیو</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
-        f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
+        game_header("گزارش نبرد قلمرو دیو", "نتیجه رویارویی")
+        + f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
         f"🎯 هدف: <b>{safe_name(t)}</b>\n"
         f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
         f"{skin_report_line}"
@@ -2237,9 +2249,8 @@ def handle_animal_attack(message):
 
         animal_name = ANIMAL_DATA[own_animal["species"]][0]
         report = (
-            "👑 <b>🐉 نبرد حیوانات قلمرو دیو 🐉</b> 👑\n"
-            "━━━━━━━━━━━━━━━━━━\n"
-            "⚔️ <b>طرفین نبرد</b>\n"
+            game_header("نبرد حیوانات قلمرو دیو", "رویارویی همراهان افسانه‌ای")
+            + "⚔️ <b>طرفین نبرد</b>\n"
             f"👹 مهاجم: <b>{safe_name(a)}</b>\n"
             f"🐾 حیوان مهاجم: <b>{escape(animal_name)}</b>\n"
             f"🛡 مدافع: <b>{safe_name(t)}</b>\n"
@@ -2281,8 +2292,7 @@ def show_admin_gem_bank(chat_id, user_id):
             ).fetchall()
 
         lines = [
-            "👑 <b>مدیریت بانک جم قلمرو دیو</b>",
-            "━━━━━━━━━━━━━━━━━━",
+            game_header("مدیریت بانک جم", "پنل مالک و مدیریت اعتبار فروشندگان").rstrip(),
         ]
         for row in rows:
             if row["admin_id"] == OWNER_ADMIN_ID:
@@ -2315,8 +2325,7 @@ def show_admin_gem_bank(chat_id, user_id):
         received = int(row["total_received"]) if row else 0
         sold = int(row["total_sold"]) if row else 0
         lines = [
-            "💎 <b>پنل فروش جم شما</b>",
-            "━━━━━━━━━━━━━━━━━━",
+            game_header("پنل فروش جم", "مدیریت اعتبار و سوابق فروش").rstrip(),
             f"💰 اعتبار باقی‌مانده: <b>{fmt_num(balance)}</b> جم",
             f"📥 مجموع اعتبار دریافتی: <b>{fmt_num(received)}</b> جم",
             f"📤 مجموع فروش: <b>{fmt_num(sold)}</b> جم",
@@ -2379,29 +2388,68 @@ def world_boss_current(conn, group_id):
 
 def world_boss_panel_text(group_id,show_rank=False):
     if group_id is None:
-        return "⚠️ باس فقط در گروه فعال است."
-    with closing(db()) as conn:
-        b=world_boss_current(conn,group_id)
-        conn.commit()
-        rows=conn.execute("""SELECT d.user_id,d.damage,p.first_name,p.username
-            FROM feature_world_boss_room_damage d LEFT JOIN players p ON p.user_id=d.user_id
-            WHERE d.boss_id=? ORDER BY d.damage DESC LIMIT 10""",(b["boss_id"],)).fetchall()
-        hp=max(0,int(b["hp"])); total=int(b["max_hp"])
-        bar="🟥"*max(0,min(10,round(10*hp/max(1,total))))+"⬛"*(10-max(0,min(10,round(10*hp/max(1,total)))))
-        lines=["👹 <b>باس اختصاصی این گروه</b>","━━━━━━━━━━━━━━━━━━",f"👑 نوع: <b>{escape(b['boss_type'])}</b>",f"❤️ سلامتی: <b>{fmt_num(hp)} / {fmt_num(total)}</b>",bar]
-        if b["status"]=="alive":
-            left=max(0,8*3600-int(time.time()-float(b["started_at"])))
-            lines.append(f"⚔️ باس زنده است | باس بعدی تا {left//3600} ساعت و {(left%3600)//60} دقیقه")
-        elif b["status"]=="defeated": lines.append("🏆 این باس شکست خورده است.")
-        else: lines.append("⌛ مهلت این باس تمام شده است.")
-        if show_rank:
-            lines += ["","🏆 <b>رتبه‌بندی همین گروه</b>"]
-            for i,r in enumerate(rows,1):
-                name=r["first_name"] or r["username"] or str(r["user_id"])
-                lines.append(f"{i}. {escape(str(name)[:24])} — <b>{fmt_num(r['damage'])}</b>")
-            if not rows: lines.append("هنوز حمله‌ای ثبت نشده است.")
-        return "\n".join(lines)
+        return "⚠️ باس جهانی فقط در گروه قابل مشاهده است."
 
+    with closing(db()) as conn:
+        b = world_boss_current(conn, group_id)
+        conn.commit()
+
+        rows = conn.execute(
+            """SELECT d.user_id,d.damage,p.first_name,p.username
+            FROM feature_world_boss_room_damage d
+            LEFT JOIN players p ON p.user_id=d.user_id
+            WHERE d.boss_id=?
+            ORDER BY d.damage DESC LIMIT 10""",
+            (b["boss_id"],)
+        ).fetchall()
+
+    hp = max(0, int(b["hp"]))
+    total = int(b["max_hp"])
+    filled = max(0, min(10, round(10 * hp / max(1, total))))
+    bar = "🟥" * filled + "⬛" * (10 - filled)
+
+    lines = [
+        game_header("نبرد باس جهانی", "نبرد اختصاصی این گروه"),
+        f"👹 <b>باس: {escape(str(b['boss_type']))}</b>",
+        "",
+        "❤️ <b>قدرت و سلامتی باس</b>",
+        f"<b>{fmt_num(hp)}</b> از <b>{fmt_num(total)}</b>",
+        bar,
+        ""
+    ]
+
+    if b["status"] == "alive":
+        left = max(
+            0, 8 * 3600 - int(time.time() - float(b["started_at"]))
+        )
+        lines.append("🟢 <b>وضعیت: باس زنده است</b>")
+        lines.append(
+            f"⏳ باس بعدی تا {left // 3600} ساعت و "
+            f"{(left % 3600) // 60} دقیقه"
+        )
+    elif b["status"] == "defeated":
+        lines.append("🏆 <b>این باس شکست خورده است!</b>")
+    else:
+        lines.append("⌛ <b>مهلت این باس به پایان رسیده است.</b>")
+
+    if show_rank:
+        lines += [
+            "",
+            "━━━━━━━━━━━━━━━━━━━━",
+            "🏆 <b>قهرمانان آسیب‌رسان همین گروه</b>",
+            "━━━━━━━━━━━━━━━━━━━━"
+        ]
+        for i, r in enumerate(rows, 1):
+            name = r["first_name"] or r["username"] or str(r["user_id"])
+            lines.append(
+                f"<b>{i}.</b> {escape(str(name)[:24])}"
+                f"  ┃  ⚔️ <b>{fmt_num(r['damage'])}</b>"
+            )
+
+        if not rows:
+            lines.append("هنوز هیچ حمله‌ای ثبت نشده است.")
+
+    return "\n".join(lines)
 
 def world_boss_attack(user,group_id):
     if group_id is None: return False,"⚠️ فقط در گروه."
@@ -3852,19 +3900,29 @@ def evolution_panel_text(user_id):
 
 def feature_menu_text(key, guide=False):
     item = FEATURE_MENU_DATA[key]
+    header = game_header(item[1], item[0])
+
     if guide:
         return (
-            f"<b>{item[1]}</b>\n━━━━━━━━━━━━━━\n"
-            f"📖 <b>راهنمای استفاده</b>\n{item[3]}\n\n"
-            "🚀 <b>شروع:</b>\nوضعیت و اطلاعات این قابلیت را بررسی کن."
+            header
+            + "📖 <b>راهنمای این قابلیت</b>\n"
+            + "━━━━━━━━━━━━━━━━━━━━\n"
+            + f"{item[3]}\n\n"
+            + "🚀 <b>از کجا شروع کنم؟</b>\n"
+            + "وضعیت و اطلاعات این بخش را بررسی کن و سپس "
+              "از دکمه‌های زیر برای ادامه استفاده کن.\n"
+            + "━━━━━━━━━━━━━━━━━━━━"
         )
+
     return (
-        f"<b>{item[1]}</b>\n━━━━━━━━━━━━━━\n"
-        f"{item[2]}\n\n💠 <b>روش کار:</b>\n{item[3]}\n\n"
-        "برای راهنمای بیشتر دکمهٔ زیر را انتخاب کن."
+        header
+        + f"✨ {item[2]}\n\n"
+        + "💠 <b>روش کار</b>\n"
+        + f"{item[3]}\n\n"
+        + "━━━━━━━━━━━━━━━━━━━━\n"
+        + "📚 برای مشاهده راهنمای کامل این قابلیت، "
+          "دکمه راهنما را انتخاب کن."
     )
-
-
 
 def feature_menu_keyboard(key, guide=False, user_id=None):
     kb = types.InlineKeyboardMarkup(row_width=1)
@@ -3980,6 +4038,52 @@ def feature_menu_keyboard(key, guide=False, user_id=None):
     return kb
 
 
+
+_FEATURE_ART = {
+    "hunter": "features/hunter.jpg",
+    "dungeon": "features/dungeon.jpg",
+    "relic": "features/relics.jpg",
+    "tournament": "features/tournament.jpg",
+    "castle": "features/castle.jpg",
+    "world": "features/world_map.jpg",
+    "evolution": "features/evolution.jpg",
+    "boss": "features/boss.jpg",
+    "quests": "features/quests.jpg",
+    "achievements": "features/achievements.jpg",
+    "animal": "features/animal.jpg",
+}
+
+_BOSS_ART = {
+    "سایه‌خوار": "features/boss_shadow_eater.jpg",
+    "فرمانروای دوزخ": "features/boss_hell_lord.jpg",
+    "خدای ویرانی": "features/boss_god_of_destruction.jpg",
+}
+
+_feature_image_context = threading.local()
+
+
+def send_feature_card(chat_id, caption, *args, **kwargs):
+    key = getattr(_feature_image_context, "key", None)
+    relpath = _FEATURE_ART.get(key)
+
+    if key == "boss":
+        for boss_name, boss_path in _BOSS_ART.items():
+            if boss_name in caption:
+                relpath = boss_path
+                break
+
+    path = ASSET_DIR / relpath if relpath else None
+
+    if path is not None and path.is_file() and len(caption) <= 900:
+        with path.open("rb") as photo:
+            return ui_send_photo(
+                chat_id, photo, *args,
+                caption=caption, **kwargs
+            )
+
+    return ui_send_text(chat_id, caption, *args, **kwargs)
+
+
 @bot.callback_query_handler(func=lambda call: call.data.startswith("feature:"))
 @in_place_ui_callback
 def feature_menu_callback(call):
@@ -3989,6 +4093,7 @@ def feature_menu_callback(call):
         return
 
     action, key = parts[1], parts[2]
+    _feature_image_context.key = key
     if key not in FEATURE_MENU_DATA:
         bot.answer_callback_query(call.id, "درخواست معتبر نیست.")
         return
@@ -4020,7 +4125,7 @@ def feature_menu_callback(call):
             call.from_user.id, show_rank=(action == "rank")
         )
         content = (result + "\n\n" if result else "") + panel
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             content,
             reply_markup=feature_menu_keyboard("tournament"),
@@ -4049,7 +4154,7 @@ def feature_menu_callback(call):
             call.message.chat.id, show_rank=(action == "rank")
         )
         content = (result + "\n\n" if result else "") + panel
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             content,
             reply_markup=feature_menu_keyboard("dungeon"),
@@ -4071,7 +4176,7 @@ def feature_menu_callback(call):
 
         panel = relic_panel_text(call.from_user.id)
         content = (result + "\n\n" if result else "") + panel
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             content,
             reply_markup=feature_menu_keyboard("relic"),
@@ -4087,7 +4192,7 @@ def feature_menu_callback(call):
     if action == "attack" and key == "boss":
         ok, result = world_boss_attack(call.from_user,call.message.chat.id)
         panel = world_boss_panel_text(call.message.chat.id)
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             result + "\n\n" + panel,
             reply_markup=feature_menu_keyboard("boss"),
@@ -4097,7 +4202,7 @@ def feature_menu_callback(call):
         return
 
     if action == "rank" and key == "boss":
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             world_boss_panel_text(call.message.chat.id,show_rank=True),
             reply_markup=feature_menu_keyboard("boss"),
@@ -4109,7 +4214,7 @@ def feature_menu_callback(call):
     if action == "attack" and key == "hunter":
         ok, result = hunter_attack(call.from_user)
         panel = hunter_panel_text()
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             result + "\n\n" + panel,
             reply_markup=feature_menu_keyboard("hunter"),
@@ -4122,7 +4227,7 @@ def feature_menu_callback(call):
         return
 
     if action == "rank" and key == "hunter":
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             hunter_panel_text(show_rank=True),
             reply_markup=feature_menu_keyboard("hunter"),
@@ -4132,7 +4237,7 @@ def feature_menu_callback(call):
         return
 
     if key == "achievements" and action == "status":
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             achievements_panel_text(call.from_user.id),
             reply_markup=feature_menu_keyboard("achievements", user_id=call.from_user.id),
@@ -4146,7 +4251,7 @@ def feature_menu_callback(call):
         ok, result = achievement_select_title(
             call.from_user.id, achievement_key
         )
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             result + "\n\n" + achievements_panel_text(call.from_user.id),
             reply_markup=feature_menu_keyboard("achievements", user_id=call.from_user.id),
@@ -4158,7 +4263,7 @@ def feature_menu_callback(call):
         return
 
     if key == "quests" and action == "status":
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             quest_panel_text(call.from_user.id),
             reply_markup=feature_menu_keyboard("quests"),
@@ -4168,7 +4273,7 @@ def feature_menu_callback(call):
         return
 
     if key == "evolution" and action == "status":
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             evolution_panel_text(call.from_user.id),
             reply_markup=feature_menu_keyboard("evolution"),
@@ -4184,7 +4289,7 @@ def feature_menu_callback(call):
             ok, result = True, ""
         panel = world_map_panel_text(call.from_user.id)
         content = (result + "\n\n" if result else "") + panel
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             content,
             reply_markup=feature_menu_keyboard("world"),
@@ -4203,7 +4308,7 @@ def feature_menu_callback(call):
             ok, result = True, ""
         panel = castle_panel_text(call.from_user.id)
         content = (result + "\n\n" if result else "") + panel
-        ui_send_text(
+        send_feature_card(
             call.message.chat.id,
             content,
             reply_markup=feature_menu_keyboard("castle"),
@@ -4243,7 +4348,7 @@ def feature_menu_callback(call):
         if key == "world" and not guide
         else feature_menu_text(key, guide)
     )
-    ui_send_text(
+    send_feature_card(
         call.message.chat.id,
         content,
         reply_markup=feature_menu_keyboard(key, guide, call.from_user.id),
@@ -4332,12 +4437,13 @@ def text_router(message):
         None
     )
     if feature_key:
+        _feature_image_context.key = feature_key
         if feature_key == "boss" and message.chat.type == "private":
-            ui_send_text(message.chat.id, "⚠️ باس جهانی فقط در گروه فعال است.")
+            send_feature_card(message.chat.id, "⚠️ باس جهانی فقط در گروه فعال است.")
             return
 
         get_player(message.from_user)
-        ui_send_text(
+        send_feature_card(
             message.chat.id,
             world_boss_panel_text(message.chat.id) if feature_key == "boss"
             else dungeon_panel_text(message.chat.id) if feature_key == "dungeon"
@@ -5160,24 +5266,47 @@ def section_keyboard(section, user_id=None):
 def send_section(chat_id, section, user_id=None):
     if section not in SECTION_INFO:
         return
+
     filename, caption = SECTION_INFO[section]
+
     if user_id:
         row = refresh_player(user_id)
+
         if section == "inventory":
-            caption += (f"\n\n⚔️ سلاح: <b>{escape(row['weapon'])}</b>\n🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>"
-                        f"\n🌾 زمین: <b>{row['land_plots']}</b> | 🍖 غذا: <b>{row['food']}</b>"
-                        f"\n🪖 سربازها: <b>{soldier_count(user_id)}</b>")
+            caption += (
+                f"\n\n⚔️ سلاح: <b>{escape(row['weapon'])}</b>"
+                f"\n🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>"
+                f"\n🌾 زمین: <b>{row['land_plots']}</b>"
+                f" | 🍖 غذا: <b>{row['food']}</b>"
+                f"\n🪖 سربازها: <b>{soldier_count(user_id)}</b>"
+            )
         elif section == "vault":
             caption = vault_caption(row)
         elif section == "farm":
             with closing(db()) as conn:
-                crops = conn.execute("SELECT crop_type,ready_at FROM farm_crops WHERE user_id=? ORDER BY id", (user_id,)).fetchall()
-            caption += f"\n\n🧱 زمین‌های تو: <b>{row['land_plots']}</b> | زمین‌های کاشته‌شده: <b>{len(crops)}</b>\n🍖 غذای انبار: <b>{row['food']}</b>"
+                crops = conn.execute(
+                    "SELECT crop_type,ready_at FROM farm_crops WHERE user_id=? ORDER BY id",
+                    (user_id,),
+                ).fetchall()
+
+            caption += (
+                f"\n\n🧱 زمین‌های تو: <b>{row['land_plots']}</b>"
+                f" | زمین‌های کاشته‌شده: <b>{len(crops)}</b>"
+                f"\n🍖 غذای انبار: <b>{row['food']}</b>"
+            )
             if crops:
-                caption += "\n" + "\n".join(f"• {CROPS[c['crop_type']]['name']}: {'آماده برداشت' if c['ready_at'] <= time.time() else 'در حال رشد'}" for c in crops)
+                caption += "\n" + "\n".join(
+                    f"• {CROPS[c['crop_type']]['name']}: "
+                    f"{'آماده برداشت' if c['ready_at'] <= time.time() else 'در حال رشد'}"
+                    for c in crops
+                )
         elif section == "armor":
             current = row["armor"] or "خرقه کهنه"
-            caption += f"\n\n🛡 زره فعال: <b>{escape(current)}</b>\n📉 کاهش آسیب: <b>{armor_reduction(current)}٪</b>\n\nبا خرید زره جدید، زره قبلی جایگزین می‌شود."
+            caption += (
+                f"\n\n🛡 زره فعال: <b>{escape(current)}</b>"
+                f"\n📉 کاهش آسیب: <b>{armor_reduction(current)}٪</b>"
+                "\n\nبا خرید زره جدید، زره قبلی جایگزین می‌شود."
+            )
         elif section == "health":
             nxt = HEALTH_UPGRADES.get(int(row["max_hp"]))
             caption += f"\n\n💚 جان فعلی: <b>{row['hp']}/{row['max_hp']}</b>"
@@ -5188,16 +5317,18 @@ def send_section(chat_id, section, user_id=None):
             else:
                 caption += "\n👑 به حداکثر سلامتی یعنی ۵۰۰ جان رسیده‌ای!"
         elif section == "soldiers":
-            caption += f"\n\n🪖 تعداد سربازها: <b>{soldier_count(user_id)}</b>\n🍖 غذا: <b>{row['food']}</b>"
-    kb = section_keyboard(section, user_id)
-    path = ASSET_DIR / filename
-    if section == "shop":
-        sent=ui_send_text(chat_id, caption, reply_markup=kb)
-    else:
-        sent=ui_send_text(chat_id, caption, reply_markup=kb)
-    if user_id:
-        with closing(db()) as conn:
-            conn.execute("INSERT OR REPLACE INTO ui_owners(chat_id,message_id,user_id) VALUES(?,?,?)",(chat_id,sent.message_id,user_id)); conn.commit()
+            caption += (
+                f"\n\n🪖 تعداد سربازها: <b>{soldier_count(user_id)}</b>"
+                f"\n🍖 غذا: <b>{row['food']}</b>"
+            )
+
+    return send_asset_card(
+        chat_id,
+        filename,
+        caption,
+        keyboard=section_keyboard(section, user_id),
+        user_id=user_id,
+    )
 
 
 def soldier_count(user_id):
@@ -5291,13 +5422,13 @@ def skin_mine_page(chat_id, uid, index=None):
     row, item = owned[index]
     caption = (
         game_header(f"🎨 {item['name']}", f"اسکین {index + 1} از {len(owned)}")
-        + f"🔫 سلاح: <b>{escape(item['weapon'])}</b>\\n"
-        + f"⚡ افزایش قدرت: <b>+{item['bonus']}%</b>\\n"
-        + f"🏷️ شماره نسخه: <b>#{int(row['edition_no'] or 0)}</b>\\n"
+        + f"🔫 سلاح: <b>{escape(item['weapon'])}</b>\n"
+        + f"⚡ افزایش قدرت: <b>+{item['bonus']}%</b>\n"
+        + f"🏷️ شماره نسخه: <b>#{int(row['edition_no'] or 0)}</b>\n"
         + f"🆔 شناسه کلکسیون: <b>#{row['id']}</b>"
     )
     if int(row["gifted_once"]):
-        caption += "\\n🔒 این نسخه قبلاً هدیه شده و قابل هدیه‌دادن مجدد نیست."
+        caption += "\n🔒 این نسخه قبلاً هدیه شده و قابل هدیه‌دادن مجدد نیست."
 
     kb = types.InlineKeyboardMarkup(row_width=2)
     if len(owned) > 1:
@@ -5327,9 +5458,27 @@ def skin_mine_page(chat_id, uid, index=None):
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
     path = ASSET_DIR / relpath
-    sent = ui_send_text(chat_id, caption, reply_markup=keyboard)
+
+    if path.is_file() and len(caption) <= 900:
+        with path.open("rb") as photo:
+            sent = ui_send_photo(
+                chat_id,
+                photo,
+                caption=caption,
+                reply_markup=keyboard,
+                parse_mode="HTML",
+            )
+    else:
+        sent = ui_send_text(
+            chat_id,
+            caption,
+            reply_markup=keyboard,
+            parse_mode="HTML",
+        )
+
     if user_id is not None:
         register_ui_owner(chat_id, sent.message_id, user_id)
+    return sent
 
 
 def open_game_section(message, section):
@@ -6080,14 +6229,12 @@ def start_clan_succession(message):
     )
     bot.reply_to(
         message,
-        f"👑 <b>درخواست جانشینی قبیله</b>\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"🏰 قبیله: <b>{escape(clan['name'])}</b>\n"
-        f"👤 رهبر فعلی: <b>{escape(leader_name)}</b>\n"
-        f"⭐ نامزد جانشینی: <b>{escape(candidate_name)}</b>\n"
-        f"⏳ مهلت رأی‌گیری: <b>۲۴ ساعت</b>\n"
-        f"━━━━━━━━━━━━━━━━━━\n"
-        f"📊 برای تصویب، رأی موافق باید از نصف کل اعضای قبیله بیشتر باشد.",
+        game_header("درخواست جانشینی قبیله", "انتقال رهبری با رأی اعضا")
+        + f"🏰 قبیله: <b>{escape(clan['name'])}</b>\\n"
+        + f"👤 رهبر فعلی: <b>{escape(leader_name)}</b>\\n"
+        + f"⭐ نامزد جانشینی: <b>{escape(candidate_name)}</b>\\n"
+        + "⏳ مهلت رأی‌گیری: <b>۲۴ ساعت</b>\\n\\n"
+        + "📊 برای تصویب، رأی موافق باید از نصف کل اعضای قبیله بیشتر باشد.",
         reply_markup=kb
     )
 
@@ -6281,10 +6428,10 @@ def vote_clan_succession(call, request_id, vote):
                 (now, yes_count, no_count, request_id)
             )
             result_message = (
-                f"👑 <b>رهبری قبیله منتقل شد!</b>\n"
-                f"✅ رأی موافق: <b>{yes_count}</b> از <b>{total_members}</b> عضو\n"
-                f"❌ رأی مخالف: <b>{no_count}</b>\n"
-                f"⭐ نامزد جانشینی اکنون رهبر جدید قبیله است."
+                game_header("انتقال رهبری قبیله", "جانشینی با رأی اعضا")
+                + f"✅ رأی موافق: <b>{yes_count}</b> از <b>{total_members}</b> عضو\n"
+                + f"❌ رأی مخالف: <b>{no_count}</b>\n"
+                + "👑 نامزد جانشینی اکنون رهبر جدید قبیله است."
             )
 
         conn.commit()
@@ -6311,7 +6458,8 @@ def challenge_clan(message):
         battle_id = cur.lastrowid; conn.commit()
     kb = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("⚔️ قبول جنگ",callback_data=f"clanwar:accept:{battle_id}"),types.InlineKeyboardButton("❌ رد",callback_data=f"clanwar:reject:{battle_id}"))
     try:
-        bot.send_message(defender['owner_id'], f"🏰 قبیله <b>{escape(attacker['name'])}</b> قبیله شما (<b>{escape(defender['name'])}</b>) را به جنگ دعوت کرده است.", reply_markup=kb)
+        bot.send_message(defender['owner_id'], game_header("دعوت به جنگ قبیله‌ای", "چالش میان دو قبیله")
+                + f"⚔️ قبیله <b>{escape(attacker['name'])}</b>، قبیله شما (<b>{escape(defender['name'])}</b>) را به نبرد دعوت کرده است.", reply_markup=kb)
         bot.reply_to(message, "دعوت جنگ برای رئیس قبیله رقیب ارسال شد.")
     except ApiTelegramException:
         bot.reply_to(message, "رئیس قبیله رقیب باید ابتدا ربات را در پیوی باز کند و /start بزند.")
@@ -6349,7 +6497,12 @@ def resolve_clan_battle(call, battle_id, accept):
         b_name=defender['name']
     bot.answer_callback_query(call.id,"جنگ قبیله‌ای انجام شد!")
     bot.edit_message_reply_markup(call.message.chat.id,call.message.message_id,reply_markup=None)
-    report=(f"⚔️ <b>نتیجه جنگ قبیله‌ای</b>\n{escape(a_name)}: {a_score} امتیاز\n{escape(b_name)}: {b_score} امتیاز\n👑 برنده: <b>{escape(winner_name)}</b>")
+    report=(
+        game_header("نتیجهٔ جنگ قبیله‌ای", "گزارش نبرد دو قبیله")
+        + f"⚔️ <b>{escape(a_name)}</b>: {a_score} امتیاز\n"
+        + f"🛡️ <b>{escape(b_name)}</b>: {b_score} امتیاز\n"
+        + f"👑 برنده: <b>{escape(winner_name)}</b>"
+    )
     bot.send_message(call.message.chat.id,report)
     with closing(db()) as conn:
         members=conn.execute("SELECT user_id FROM clan_members WHERE clan_id IN (?,?)",(battle['attacker_clan'],battle['defender_clan'])).fetchall()
@@ -7141,7 +7294,7 @@ def expansion_callback(call):
                 conn.commit()
             bot.send_message(
                 call.message.chat.id,
-                "🆔 شناسه عددی فروشنده را بفرست.\\nبرای لغو: /cancel"
+                "🆔 شناسه عددی فروشنده را بفرست.\nبرای لغو: /cancel"
             )
             bot.answer_callback_query(call.id)
             return
@@ -7156,7 +7309,7 @@ def expansion_callback(call):
                     "WHERE admin_id=? AND action='sale' ORDER BY id DESC LIMIT 15",
                     (uid,)
                 ).fetchall()
-            lines = ["📜 <b>۱۵ فروش اخیر</b>", "━━━━━━━━━━━━━━━━━━"]
+            lines = [game_header("تاریخچه فروش جم", "۱۵ تراکنش اخیر فروشنده").rstrip(), "━━━━━━━━━━━━━━━━━━"]
             for row in rows:
                 when = time.strftime("%Y/%m/%d %H:%M", time.localtime(row["created_at"]))
                 lines.append(
@@ -7185,7 +7338,7 @@ def expansion_callback(call):
             total_sold = sum(int(r["total_sold"]) for r in rows)
 
             lines = [
-                "📊 <b>گزارش کامل بانک جم</b>",
+                game_header("گزارش بانک جم", "وضعیت اعتبار و عملکرد فروشندگان").rstrip(),
                 "━━━━━━━━━━━━━━━━━━",
                 f"💎 اعتبار تخصیص‌یافته: <b>{fmt_num(total_received)}</b> جم",
                 f"💰 اعتبار باقی‌مانده: <b>{fmt_num(total_balance)}</b> جم",
@@ -7784,7 +7937,11 @@ def expansion_callback(call):
                 row=conn.execute("SELECT souls,land_plots FROM players WHERE user_id=?",(uid,)).fetchone()
                 price=15000*int(row['land_plots'])
                 if row['souls']<price:
-                    bot.send_message(call.message.chat.id,f"برای زمین بعدی {fmt_num(price)} روح لازم داری."); return
+                    bot.send_message(
+                        call.message.chat.id,
+                        game_header("گسترش قلمرو", "خرید زمین تازه")
+                        + f"برای زمین بعدی به <b>{fmt_num(price)} روح</b> نیاز داری."
+                    ); return
                 conn.execute("UPDATE players SET souls=souls-?,land_plots=land_plots+1,land_level=land_level+1 WHERE user_id=?",(price,uid)); conn.commit()
             nav_save(call.message.chat.id, uid, "section:farm", push=False)
             send_section(call.message.chat.id,"farm",uid); return
@@ -7832,7 +7989,7 @@ def expansion_callback(call):
                     LIMIT 10
                 """).fetchall()
 
-            msg = ["🏆 <b>قبیله‌های برتر</b>", "━━━━━━━━━━━━━━━━━━"]
+            msg = [game_header("قبیله‌های برتر", "تالار افتخار قبایل").rstrip()]
             kb = types.InlineKeyboardMarkup()
             for i, row in enumerate(rows, 1):
                 msg.append(
@@ -7990,7 +8147,7 @@ def expansion_callback(call):
                 bot.answer_callback_query(call.id, error, show_alert=True)
                 return
             bot.answer_callback_query(call.id, "به قبیله پیوستی!")
-            bot.send_message(call.message.chat.id, "🏰 با موفقیت عضو قبیله شدی.")
+            bot.send_message(call.message.chat.id, game_header("عضویت در قبیله", "به جمع جنگجویان قبیله پیوستی") + "🏰 با موفقیت عضو قبیله شدی.")
             return
 
 
@@ -7998,11 +8155,11 @@ def use_heal(message):
     get_player(message.from_user)
     row = refresh_player(message.from_user.id)
     if row["hp"] <= 0 or row["death_time"]:
-        bot.reply_to(message, "💀 در دوران مرگ هستی؛ بعد از ۵ دقیقه احیا می‌شی.")
+        bot.reply_to(message, game_header("وضعیت جنگجو", "دورهٔ احیا") + "💀 در دوران مرگ هستی؛ بعد از ۵ دقیقه احیا می‌شی.")
         return
     max_hp = int(row["max_hp"])
     if row["hp"] >= max_hp:
-        bot.reply_to(message, "💚 جانت کامله و نیازی به هیل نداری.")
+        bot.reply_to(message, game_header("سلامتی جنگجو", "وضعیت کامل") + "💚 جانت کامله و نیازی به هیل نداری.")
         return
     if row["heals"] <= 0:
         elapsed = int(time.time() - float(row["last_healed"] or time.time()))
@@ -8011,12 +8168,12 @@ def use_heal(message):
         wait_text = f"{minutes} دقیقه و {seconds} ثانیه" if minutes else f"{seconds} ثانیه"
         bot.reply_to(
             message,
-            "🧰 <b>جعبه کمک‌های اولیه</b>\n"
-            "━━━━━━━━━━━━━━━━━━\n"
+            game_header("جعبه کمک‌های اولیه", "وضعیت ذخیرهٔ درمان")
+ +
             "🩸 جعبه‌ای برای درمان باقی نمانده!\n"
             "📦 موجودی: <b>۰ از ۱۰</b>\n"
             f"⏳ شارژ مجدد: <b>{wait_text} دیگر</b>\n"
-            "━━━━━━━━━━━━━━━━━━"
+            ""
         )
         return
     new_hp = min(max_hp, int(row["hp"]) + HEAL_AMOUNT)
@@ -8028,7 +8185,8 @@ def use_heal(message):
         conn.commit()
     bot.reply_to(
         message,
-        "🩸 <b>هیل با موفقیت استفاده شد!</b>\n"
+        game_header("درمان موفق", "سلامتی جنگجو بازیابی شد")
+ +
         f"💚 جان: <b>{row['hp']} → {new_hp}</b>\n"
         f"🩸 هیل باقی‌مانده: <b>{row['heals'] - 1}</b>"
     )
@@ -8054,7 +8212,7 @@ def send_join_gate(chat_id):
     kb=types.InlineKeyboardMarkup()
     kb.row(types.InlineKeyboardButton("📢 عضویت در کانال",url="https://t.me/DivRealm"))
     kb.add(types.InlineKeyboardButton("✅ بررسی عضویت",callback_data="gate:check"))
-    bot.send_message(chat_id,"برای ورود به قلمرو، ابتدا در کانال رسمی عضو شو و سپس دکمه بررسی عضویت را بزن.\n@DivRealm",reply_markup=kb)
+    bot.send_message(chat_id, game_header("دروازهٔ قلمرو دیو", "ورود به دنیای بازی") + "برای ورود، ابتدا در کانال رسمی عضو شو و سپس دکمهٔ بررسی عضویت را بزن.\n@DivRealm", reply_markup=kb)
 
 
 @bot.callback_query_handler(func=lambda c:c.data=="gate:check")
