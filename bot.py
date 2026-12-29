@@ -5256,8 +5256,10 @@ def section_keyboard(section, user_id=None):
     elif section == "health":
         kb.add(types.InlineKeyboardButton("💚 خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
-        kb.add(types.InlineKeyboardButton("🏰 روش ساخت قبیله", callback_data="clan:how"), types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
+        kb.add(types.InlineKeyboardButton("📜 راهنمای کامل قوانین قبیله", callback_data="clan:how"))
+        kb.add(types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
+    if section != "clan":
+        kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
     return kb
 
 
@@ -7973,7 +7975,32 @@ def expansion_callback(call):
             vote_clan_succession(call, request_id, vote)
             return
         if data[1] == "how":
-            bot.answer_callback_query(call.id,"برای ساخت: دیو قبیله ساخت نام قبیله",show_alert=True); return
+            nav_save(call.message.chat.id, uid, "clan:how")
+            guide = (
+                game_header("راهنمای کامل قبیله", "قوانین و شیوه اداره قلمروهای قبیله‌ای").rstrip()
+                + "\n\n🏰 <b>۱. ساخت قبیله</b>\n"
+                + "برای ساخت قبیله بنویسید:\\n<code>دیو قبیله ساخت نام قبیله</code>\\n\\n"
+                + "🤝 <b>۲. عضویت و دعوت</b>\\n"
+                + "بازیکن برای عضویت باید دعوت معتبر قبیله را بپذیرد. هر بازیکن هم‌زمان فقط می‌تواند عضو یک قبیله باشد.\\n\\n"
+                + "👑 <b>۳. رهبر قبیله</b>\\n"
+                + "رهبر مسئول اداره قبیله و مدیریت اعضاست. انتقال رهبری باید به یکی از معاونان انجام شود.\\n\\n"
+                + "⭐ <b>۴. معاونان</b>\\n"
+                + "هر قبیله حداکثر ۳ معاون دارد. ترتیب انتخاب معاونان حفظ می‌شود و در تعیین اولویت جانشینی اهمیت دارد.\\n\\n"
+                + "🚪 <b>۵. خروج از قبیله</b>\\n"
+                + "اعضای عادی می‌توانند آزادانه خارج شوند. رهبر برای خروج باید ابتدا رهبری را به یکی از معاونان منتقل کند؛ اگر هیچ معاونی وجود نداشته باشد، خروج رهبر باعث انحلال قبیله می‌شود.\\n\\n"
+                + "⚔️ <b>۶. جنگ قبیله‌ای</b>\\n"
+                + "برای به چالش کشیدن قبیله رقیب، به یکی از اعضای آن پاسخ دهید و فرمان <code>دیو جنگ قبیله</code> را ارسال کنید.\\n\\n"
+                + "👑 <b>۷. جانشینی رهبر</b>\\n"
+                + "اگر رهبر به مدت ۷ روز غیرفعال باشد، معاون اولِ واجد شرایط در اولویت درخواست جانشینی قرار می‌گیرد؛ سپس نوبت معاونان بعدی است.\\n\\n"
+                + "🏆 <b>۸. رتبه‌بندی قبیله‌ها</b>\\n"
+                + "رتبه قبیله‌ها بر اساس پیروزی‌ها، تعداد سربازان و تعداد اعضا نمایش داده می‌شود.\\n\\n"
+                + "📌 <i>برای حفظ نظم قبیله، قوانین خروج، جانشینی و مدیریت معاونان را رعایت کنید.</i>"
+            )
+            kb = types.InlineKeyboardMarkup()
+            kb.add(types.InlineKeyboardButton("🔙 بازگشت به قبیله", callback_data="nav:back"))
+            bot.answer_callback_query(call.id)
+            bot.send_message(call.message.chat.id, guide, reply_markup=kb, parse_mode="HTML")
+            return
         if data[1] == "rank":
             with closing(db()) as conn:
                 rows = conn.execute("""
