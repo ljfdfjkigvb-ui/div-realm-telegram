@@ -2038,7 +2038,7 @@ def handle_attack(message):
     armor_percent = armor_reduction(armor_name)
     damage = max(1, round(raw_damage * (100 - armor_percent) / 100))
     reward = damage * SOULS_PER_DAMAGE
-    loot = min(max(1, damage // 5), int(t["souls"]))
+    loot = min(max(0, int(t["souls"])), max(0, damage * 15 * max(0, int(t["souls"])) // 10000))
     new_hp = max(0, int(t["hp"]) - damage)
     death_time = now if new_hp <= 0 else 0
     with closing(db()) as conn:
@@ -2066,11 +2066,9 @@ def handle_attack(message):
         f"🎯 هدف: <b>{safe_name(t)}</b>\n"
         f"⚔️ سلاح مهاجم: <b>{escape(a['weapon'])}</b>\n"
         f"{skin_report_line}"
-        f"🪖 آسیب سربازها: <b>{soldier_damage}</b>\n"
-        f"💥 آسیب واردشده: <b>{damage}</b>\n"
+        f"💥 دمیج واردشده: <b>{damage}</b>\n"
         f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{target_max_hp}</b>\n"
-        f"👻 پاداش آسیب: <b>+{fmt_num(reward)} روح</b>\n"
-        f"💰 غارت کیف پول هدف: <b>{fmt_num(loot)} روح</b>\n"
+        f"👻 مجموع روح به‌دست‌آمده: <b>+{fmt_num(reward + loot)} روح</b>\n"
         "━━━━━━━━━━━━━━━━━━"
     )
     if new_hp <= 0:
