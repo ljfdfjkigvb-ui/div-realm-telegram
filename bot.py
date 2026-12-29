@@ -715,6 +715,139 @@ def init_db():
             );
         """)
 
+
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS feature_bounties (
+                user_id INTEGER PRIMARY KEY,
+                target_key TEXT DEFAULT '',
+                progress INTEGER NOT NULL DEFAULT 0,
+                day_key TEXT DEFAULT '',
+                status TEXT NOT NULL DEFAULT 'idle'
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_dungeons (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                leader_id INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'recruiting',
+                wave INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL,
+                ended_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS feature_dungeon_members (
+                dungeon_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                damage INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'joined',
+                PRIMARY KEY(dungeon_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_relics (
+                user_id INTEGER NOT NULL,
+                relic_key TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 1,
+                acquired_at REAL NOT NULL,
+                PRIMARY KEY(user_id, relic_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_tournaments (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                week_key TEXT NOT NULL UNIQUE,
+                status TEXT NOT NULL DEFAULT 'registration',
+                started_at REAL DEFAULT 0,
+                ended_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS feature_tournament_entries (
+                tournament_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                wins INTEGER NOT NULL DEFAULT 0,
+                losses INTEGER NOT NULL DEFAULT 0,
+                points INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(tournament_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_castles (
+                user_id INTEGER PRIMARY KEY,
+                level INTEGER NOT NULL DEFAULT 1,
+                created_at REAL NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS feature_castle_rooms (
+                user_id INTEGER NOT NULL,
+                room_key TEXT NOT NULL,
+                level INTEGER NOT NULL DEFAULT 0,
+                upgraded_at REAL DEFAULT 0,
+                PRIMARY KEY(user_id, room_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_world_regions (
+                region_key TEXT PRIMARY KEY,
+                owner_id INTEGER DEFAULT 0,
+                level INTEGER NOT NULL DEFAULT 1,
+                updated_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS feature_player_regions (
+                user_id INTEGER NOT NULL,
+                region_key TEXT NOT NULL,
+                discovered_at REAL NOT NULL,
+                PRIMARY KEY(user_id, region_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_evolution (
+                user_id INTEGER PRIMARY KEY,
+                race_key TEXT NOT NULL DEFAULT 'default',
+                evolution_level INTEGER NOT NULL DEFAULT 0,
+                updated_at REAL DEFAULT 0
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_world_boss_groups (
+                group_id INTEGER PRIMARY KEY,
+                group_title TEXT DEFAULT "",
+                active INTEGER NOT NULL DEFAULT 1,
+                discovered_at REAL NOT NULL,
+                last_seen REAL NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_world_boss (
+                boss_id INTEGER PRIMARY KEY,
+                hp INTEGER NOT NULL,
+                max_hp INTEGER NOT NULL,
+                status TEXT NOT NULL DEFAULT 'alive',
+                started_at REAL NOT NULL,
+                ended_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS feature_world_boss_damage (
+                boss_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                damage INTEGER NOT NULL DEFAULT 0,
+                attacks INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(boss_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_quests (
+                user_id INTEGER NOT NULL,
+                quest_key TEXT NOT NULL,
+                progress INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'active',
+                started_at REAL NOT NULL,
+                completed_at REAL DEFAULT 0,
+                PRIMARY KEY(user_id, quest_key)
+            );
+
+            CREATE TABLE IF NOT EXISTS feature_achievements (
+                user_id INTEGER NOT NULL,
+                achievement_key TEXT NOT NULL,
+                progress INTEGER NOT NULL DEFAULT 0,
+                unlocked_at REAL DEFAULT 0,
+                PRIMARY KEY(user_id, achievement_key)
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_feature_dungeon_status
+                ON feature_dungeons(status);
+            CREATE INDEX IF NOT EXISTS idx_feature_boss_damage
+                ON feature_world_boss_damage(boss_id, damage DESC);
+            CREATE INDEX IF NOT EXISTS idx_feature_quests_status
+                ON feature_quests(user_id, status);
+        """);
+
         conn.commit()
 
 
@@ -1084,11 +1217,13 @@ def profile_text(row):
     else:
         life_status = "🟢 وضعیت: <b>زنده</b>\n"
 
+    selected_title = achievement_title_text(int(row["user_id"]))
     return (
         "👹 <b>شناسنامه جنگجوی دیو</b> 👹\n"
         "━━━━━━━━━━━━━━━━━━\n"
         f"👤 نام: <b>{escape((row['first_name'] or 'بازیکن').strip())}</b>\n"
-        "━━━━━━━━━━━━━━━━━━\n"
+        + (f"👑 عنوان: <b>{escape(selected_title)}</b>\n" if selected_title else "")
+        + "━━━━━━━━━━━━━━━━━━\n"
         f"⭐ سطح: <b>{level}</b>  |  ✨ پیشرفت لول: <b>{fmt_num(progress)}/{LEVEL_SOULS}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━\n"
         + life_status
@@ -1909,6 +2044,7 @@ def handle_attack(message):
         gained_levels = int(progress) // LEVEL_SOULS
         if gained_levels:
             conn.execute("UPDATE players SET level=level+?, level_souls=level_souls-? WHERE user_id=?", (gained_levels, gained_levels * LEVEL_SOULS, attacker.id))
+        quest_record_attack(conn, attacker.id, new_hp <= 0, now)
         conn.commit()
     target_max_hp = int(t["max_hp"])
     text = (
@@ -2035,7 +2171,7 @@ def handle_animal_attack(message):
                 )
 
             damage = max(
-                0, round(base_damage * (100 - animal_defense_percent) / 100)
+                1, round(base_damage * (100 - animal_defense_percent) / 100)
             )
             mitigated = base_damage - damage
 
@@ -2198,8 +2334,1940 @@ def show_admin_gem_bank(chat_id, user_id):
     )
 
 
+
+FEATURE_MENU_DATA = {
+    "hunter": ("دیو شکارچی", "🎯 شکارچی جایزه‌بگیر", "هدف‌های روزانه را دنبال کن.", "هدف روزانه را بررسی کن و برای تکمیل آن آماده شو."),
+    "dungeon": ("دیو سیاهچال", "🏰 سیاه‌چال گروهی", "با گروه ۲ تا ۵ نفره وارد سیاه‌چال شو.", "تیم تشکیل بده و برای نبرد با موج دشمنان و باس آماده شو."),
+    "relic": ("دیو آثار باستانی", "🏺 آثار باستانی", "آثار کمیاب را جمع‌آوری کن.", "کلکسیون آثار خود را بررسی و کامل کن."),
+    "tournament": ("دیو تورنمنت", "⚔️ تورنمنت هفتگی PvP", "در رقابت هفتگی با بازیکنان دیگر مبارزه کن.", "برای رتبه‌های برتر رقابت کن."),
+    "castle": ("دیو قلعه", "🏯 قلعه شخصی", "قلعهٔ خودت را گسترش بده و اتاق بساز.", "بخش‌های قلعه را توسعه بده."),
+    "world": ("دیو نقشه جهان", "🗺 نقشهٔ جهان", "مناطق مختلف جهان قلمرو را کشف کن.", "مناطق جهان را بررسی کن و برای سفر آماده شو."),
+    "evolution": ("دیو تکامل", "🧬 تکامل نژاد", "مسیر تکامل نژاد خود را دنبال کن.", "مسیرهای تکامل و قدرت‌های احتمالی را بررسی کن."),
+    "boss": ("دیو باس جهانی", "👹 باس جهانی", "هر گروه باس مستقل خودش را دارد.", "آسیب بازیکنان فقط در همان گروه ثبت می‌شود."),
+    "quests": ("دیو مأموریت", "📜 مأموریت‌های روزانه", "مأموریت‌های روزانه و زنجیره‌ای را انجام بده.", "مأموریت‌ها را تکمیل کن و مراحل زنجیره‌ای را پیش ببر."),
+    "achievements": ("دیو دستاورد", "🏆 دستاوردها و عنوان‌ها", "موفقیت‌هایت را ثبت کن و عنوان بگیر.", "دستاوردها را کامل کن و عنوان‌های ویژه به دست بیاور.")
+}
+
+
+
+
+def world_boss_current(conn, group_id):
+    import time
+    now=time.time()
+    conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_rooms (
+        boss_id INTEGER PRIMARY KEY AUTOINCREMENT,
+        group_id INTEGER NOT NULL, boss_type TEXT NOT NULL,
+        hp INTEGER NOT NULL, max_hp INTEGER NOT NULL,
+        status TEXT NOT NULL DEFAULT 'alive',
+        started_at REAL NOT NULL, ended_at REAL DEFAULT 0)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_room_damage (
+        boss_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        damage INTEGER NOT NULL DEFAULT 0, attacks INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(boss_id,user_id))""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_payouts (boss_id INTEGER PRIMARY KEY, paid_at REAL NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_room_cooldowns (
+        group_id INTEGER NOT NULL,user_id INTEGER NOT NULL,
+        last_attack REAL NOT NULL DEFAULT 0,PRIMARY KEY(group_id,user_id))""")
+    b=conn.execute("SELECT * FROM feature_world_boss_rooms WHERE group_id=? ORDER BY boss_id DESC LIMIT 1",(group_id,)).fetchone()
+    if not b or now-float(b["started_at"])>=8*3600:
+        if b and b["status"]=="alive":
+            conn.execute("UPDATE feature_world_boss_rooms SET status='expired',ended_at=? WHERE boss_id=?",(now,b["boss_id"]))
+        kind,hp=random.choice([("سایه‌خوار",50000),("فرمانروای دوزخ",100000),("خدای ویرانی",250000)])
+        conn.execute("INSERT INTO feature_world_boss_rooms(group_id,boss_type,hp,max_hp,status,started_at,ended_at) VALUES(?,?,?,?, 'alive',?,0)",(group_id,kind,hp,hp,now))
+    return conn.execute("SELECT * FROM feature_world_boss_rooms WHERE group_id=? ORDER BY boss_id DESC LIMIT 1",(group_id,)).fetchone()
+
+
+def world_boss_panel_text(group_id,show_rank=False):
+    if group_id is None:
+        return "⚠️ باس فقط در گروه فعال است."
+    with closing(db()) as conn:
+        b=world_boss_current(conn,group_id)
+        conn.commit()
+        rows=conn.execute("""SELECT d.user_id,d.damage,p.first_name,p.username
+            FROM feature_world_boss_room_damage d LEFT JOIN players p ON p.user_id=d.user_id
+            WHERE d.boss_id=? ORDER BY d.damage DESC LIMIT 10""",(b["boss_id"],)).fetchall()
+        hp=max(0,int(b["hp"])); total=int(b["max_hp"])
+        bar="🟥"*max(0,min(10,round(10*hp/max(1,total))))+"⬛"*(10-max(0,min(10,round(10*hp/max(1,total)))))
+        lines=["👹 <b>باس اختصاصی این گروه</b>","━━━━━━━━━━━━━━━━━━",f"👑 نوع: <b>{escape(b['boss_type'])}</b>",f"❤️ سلامتی: <b>{fmt_num(hp)} / {fmt_num(total)}</b>",bar]
+        if b["status"]=="alive":
+            left=max(0,8*3600-int(time.time()-float(b["started_at"])))
+            lines.append(f"⚔️ باس زنده است | باس بعدی تا {left//3600} ساعت و {(left%3600)//60} دقیقه")
+        elif b["status"]=="defeated": lines.append("🏆 این باس شکست خورده است.")
+        else: lines.append("⌛ مهلت این باس تمام شده است.")
+        if show_rank:
+            lines += ["","🏆 <b>رتبه‌بندی همین گروه</b>"]
+            for i,r in enumerate(rows,1):
+                name=r["first_name"] or r["username"] or str(r["user_id"])
+                lines.append(f"{i}. {escape(str(name)[:24])} — <b>{fmt_num(r['damage'])}</b>")
+            if not rows: lines.append("هنوز حمله‌ای ثبت نشده است.")
+        return "\n".join(lines)
+
+
+def world_boss_attack(user,group_id):
+    if group_id is None: return False,"⚠️ فقط در گروه."
+    my_reward=0
+    reward_notice=[]
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        b=world_boss_current(conn,group_id)
+        now=time.time()
+        if b["status"]!="alive" or int(b["hp"])<=0:
+            conn.rollback(); return False,"💀 باس این گروه فعال نیست."
+        if now-float(b["started_at"])>=12*3600:
+            conn.execute("UPDATE feature_world_boss_rooms SET status='expired',ended_at=? WHERE boss_id=?",(now,b["boss_id"]))
+            conn.commit(); return False,"⌛ مهلت حمله تمام شده است."
+        player=conn.execute("SELECT * FROM players WHERE user_id=?",(user.id,)).fetchone()
+        if not player:
+            conn.rollback(); return False,"ابتدا ثبت‌نام کن."
+        if int(player["hp"])<=0 or player["death_time"]:
+            conn.rollback(); return False,"💀 در دوران احیا نمی‌توانی حمله کنی."
+        cd=conn.execute("SELECT last_attack FROM feature_world_boss_room_cooldowns WHERE group_id=? AND user_id=?",(group_id,user.id)).fetchone()
+        wait=max(0,int(14-(now-float(cd["last_attack"] if cd else 0))+0.999))
+        if wait: conn.rollback(); return False,f"⏳ {wait} ثانیه صبر کن."
+        stats=WEAPONS.get(player["weapon"],WEAPONS["خنجر زنگ‌زده"])
+        ammo=int(stats.get("ammo",0) or 0)
+        if ammo and int(player["ammo"])<ammo:
+            conn.rollback(); return False,"🎯 مهمات کافی نداری."
+        wd=random.randint(*stats["damage"])
+        skin=conn.execute("SELECT i.skin_key FROM player_weapon_skin p JOIN weapon_skin_inventory i ON i.id=p.inventory_id WHERE p.user_id=? AND p.weapon_key=? AND i.user_id=?",(user.id,player["weapon"],user.id)).fetchone()
+        if skin:
+            spec=SKIN_CATALOG.get(skin["skin_key"])
+            if spec and spec["weapon"]==player["weapon"]: wd=int(round(wd*(100+spec["bonus"])/100))
+        sd=0
+        for t in conn.execute("SELECT soldier_type FROM soldier_units WHERE user_id=?",(user.id,)).fetchall():
+            spec=SOLDIER_TYPES.get(t["soldier_type"],SOLDIER_TYPES["infantry"])
+            sd+=random.randint(*spec["damage"])
+        damage=min(max(1,wd+sd),int(b["hp"]))
+        remain=int(b["hp"])-damage
+        status="defeated" if remain==0 else "alive"
+        conn.execute("UPDATE feature_world_boss_rooms SET hp=?,status=?,ended_at=? WHERE boss_id=?",(remain,status,now if remain==0 else 0,b["boss_id"]))
+        conn.execute("""INSERT INTO feature_world_boss_room_damage(boss_id,user_id,damage,attacks) VALUES(?,?,?,1)
+            ON CONFLICT(boss_id,user_id) DO UPDATE SET damage=damage+excluded.damage,attacks=attacks+1""",(b["boss_id"],user.id,damage))
+        conn.execute("""INSERT INTO feature_world_boss_room_cooldowns(group_id,user_id,last_attack) VALUES(?,?,?)
+            ON CONFLICT(group_id,user_id) DO UPDATE SET last_attack=excluded.last_attack""",(group_id,user.id,now))
+        if remain==0:
+            pools={"سایه‌خوار":1000,"فرمانروای دوزخ":2000,"خدای ویرانی":3000}
+            marker=conn.execute(
+                "INSERT OR IGNORE INTO feature_world_boss_payouts(boss_id,paid_at) VALUES(?,?)",
+                (b["boss_id"],now)
+            )
+            if marker.rowcount==1:
+                contributors=conn.execute(
+                    "SELECT d.user_id,d.damage,p.first_name,p.username FROM feature_world_boss_room_damage d LEFT JOIN players p ON p.user_id=d.user_id WHERE d.boss_id=? ORDER BY d.user_id",
+                    (b["boss_id"],)
+                ).fetchall()
+                total_damage=sum(int(r["damage"]) for r in contributors)
+                pool=pools.get(b["boss_type"],0)
+                if total_damage>0 and pool>0:
+                    shares=[]
+                    distributed=0
+                    for r in contributors:
+                        share=pool*int(r["damage"])//total_damage
+                        shares.append([int(r["user_id"]),share])
+                        distributed+=share
+                    for i in range(pool-distributed):
+                        shares[i % len(shares)][1]+=1
+                    for r,(uid,share) in zip(contributors,shares):
+                        if share:
+                            conn.execute("UPDATE players SET gems=gems+? WHERE user_id=?",(share,uid))
+                        if uid==user.id:
+                            my_reward=share
+                        player_name=(r["first_name"] or r["username"] or str(uid))
+                        reward_notice.append((player_name,share,int(r["damage"])))
+        conn.execute("UPDATE players SET ammo=MAX(0,ammo-?) WHERE user_id=?",(ammo,user.id))
+        conn.commit()
+    if remain==0 and reward_notice:
+        notice="🏆 تقسیم جایزه باس بین تمام مهاجمان:\n"
+        notice+="\n".join(f"👤 {escape(str(name))}: 💎 {share:,} جم" for name,share,_ in reward_notice)
+        try:
+            bot.send_message(group_id,notice,parse_mode="HTML")
+        except Exception:
+            log.exception("World boss reward announcement failed")
+    msg=f"⚔️ <b>آسیب سلاح:</b> {wd}\n🪖 <b>آسیب سربازان:</b> {sd}\n💥 <b>مجموع:</b> {fmt_num(damage)}\n❤️ <b>جان باقی‌مانده:</b> {fmt_num(remain)}"
+    if remain==0: msg+=f"\n🏆 باس این گروه شکست خورد!\n💎 سهم جم تو: {my_reward:,}"
+    return True,msg
+
+
+def hunter_current(conn):
+    day = time.strftime("%Y-%m-%d", time.localtime())
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_hunter_monsters (
+            day_key TEXT PRIMARY KEY,
+            monster_name TEXT NOT NULL,
+            difficulty TEXT NOT NULL,
+            hp INTEGER NOT NULL,
+            max_hp INTEGER NOT NULL,
+            status TEXT NOT NULL DEFAULT 'alive',
+            created_at REAL NOT NULL
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_hunter_damage (
+            day_key TEXT NOT NULL,
+            user_id INTEGER NOT NULL,
+            damage INTEGER NOT NULL DEFAULT 0,
+            attacks INTEGER NOT NULL DEFAULT 0,
+            PRIMARY KEY(day_key, user_id)
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_hunter_cooldowns (
+            user_id INTEGER PRIMARY KEY,
+            last_attack REAL NOT NULL DEFAULT 0
+        )
+    """)
+    monster = conn.execute(
+        "SELECT * FROM feature_hunter_monsters WHERE day_key=?", (day,)
+    ).fetchone()
+    if not monster:
+        name, difficulty, hp = random.choice([
+            ("گرگ سایه", "آسان", 10000),
+            ("غول سنگی", "متوسط", 25000),
+            ("اژدهای تباهی", "سخت", 50000)
+        ])
+        conn.execute("""
+            INSERT INTO feature_hunter_monsters
+            (day_key, monster_name, difficulty, hp, max_hp, status, created_at)
+            VALUES (?, ?, ?, ?, ?, 'alive', ?)
+        """, (day, name, difficulty, hp, hp, time.time()))
+        monster = conn.execute(
+            "SELECT * FROM feature_hunter_monsters WHERE day_key=?", (day,)
+        ).fetchone()
+    return monster
+
+
+def hunter_panel_text(show_rank=False):
+    with closing(db()) as conn:
+        monster = hunter_current(conn)
+        conn.commit()
+        hp = max(0, int(monster["hp"]))
+        maximum = int(monster["max_hp"])
+        filled = max(0, min(10, round(10 * hp / max(1, maximum))))
+        lines = [
+            "🎯 <b>شکارچی جایزه‌بگیر</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"👹 هیولای امروز: <b>{escape(monster['monster_name'])}</b>",
+            f"⚔️ درجه سختی: <b>{monster['difficulty']}</b>",
+            f"❤️ سلامتی: <b>{fmt_num(hp)} / {fmt_num(maximum)}</b>",
+            "🟥" * filled + "⬛" * (10 - filled)
+        ]
+        if monster["status"] == "defeated":
+            lines.append("🏆 این هیولا امروز شکست خورده است.")
+        else:
+            lines.append("⚔️ هیولا زنده است؛ برای ثبت آسیب حمله کن.")
+        if show_rank:
+            rows = conn.execute("""
+                SELECT d.user_id, d.damage, d.attacks,
+                       p.first_name, p.username
+                FROM feature_hunter_damage d
+                LEFT JOIN players p ON p.user_id=d.user_id
+                WHERE d.day_key=?
+                ORDER BY d.damage DESC LIMIT 10
+            """, (monster["day_key"],)).fetchall()
+            lines += ["", "🏆 <b>رتبه‌بندی شکار امروز</b>"]
+            for i, row in enumerate(rows, 1):
+                name = row["first_name"] or row["username"] or str(row["user_id"])
+                lines.append(
+                    f"{i}. {escape(str(name)[:24])} — "
+                    f"<b>{fmt_num(row['damage'])}</b> آسیب"
+                )
+            if not rows:
+                lines.append("هنوز آسیبی ثبت نشده است.")
+        return "\n".join(lines)
+
+
+def hunter_attack(user):
+    now = time.time()
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        monster = hunter_current(conn)
+        if monster["status"] != "alive" or int(monster["hp"]) <= 0:
+            conn.rollback()
+            return False, "🏆 هیولای امروز قبلاً شکست خورده است."
+
+        player = conn.execute(
+            "SELECT * FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+        if not player:
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        if int(player["hp"]) <= 0 or player["death_time"]:
+            conn.rollback()
+            return False, "💀 در دوران احیا نمی‌توانی شکار کنی."
+
+        cooldown = conn.execute(
+            "SELECT last_attack FROM feature_hunter_cooldowns WHERE user_id=?",
+            (user.id,)
+        ).fetchone()
+        wait = max(
+            0,
+            int(ATTACK_COOLDOWN - (
+                now - float(cooldown["last_attack"] if cooldown else 0)
+            ) + 0.999)
+        )
+        if wait:
+            conn.rollback()
+            return False, f"⏳ برای شکار بعدی {wait} ثانیه صبر کن."
+
+        weapon = player["weapon"]
+        stats = WEAPONS.get(weapon, WEAPONS["خنجر زنگ‌زده"])
+        weapon_damage = random.randint(*stats["damage"])
+
+        skin = conn.execute("""
+            SELECT i.skin_key
+            FROM player_weapon_skin p
+            JOIN weapon_skin_inventory i ON i.id=p.inventory_id
+            WHERE p.user_id=? AND p.weapon_key=? AND i.user_id=?
+        """, (user.id, weapon, user.id)).fetchone()
+        if skin:
+            skin_spec = SKIN_CATALOG.get(skin["skin_key"])
+            if skin_spec and skin_spec["weapon"] == weapon:
+                weapon_damage = int(round(
+                    weapon_damage * (100 + skin_spec["bonus"]) / 100
+                ))
+
+        soldier_damage = 0
+        troops = conn.execute(
+            "SELECT soldier_type FROM soldier_units WHERE user_id=?",
+            (user.id,)
+        ).fetchall()
+        for troop in troops:
+            troop_spec = SOLDIER_TYPES.get(
+                troop["soldier_type"], SOLDIER_TYPES["infantry"]
+            )
+            soldier_damage += random.randint(*troop_spec["damage"])
+
+        damage = max(1, weapon_damage + soldier_damage)
+        damage = min(damage, int(monster["hp"]))
+        remaining = int(monster["hp"]) - damage
+        status = "defeated" if remaining == 0 else "alive"
+
+        conn.execute("""
+            UPDATE feature_hunter_monsters
+            SET hp=?, status=?
+            WHERE day_key=?
+        """, (remaining, status, monster["day_key"]))
+
+        conn.execute("""
+            INSERT INTO feature_hunter_damage
+            (day_key, user_id, damage, attacks)
+            VALUES (?, ?, ?, 1)
+            ON CONFLICT(day_key, user_id) DO UPDATE SET
+                damage=damage+excluded.damage,
+                attacks=attacks+1
+        """, (monster["day_key"], user.id, damage))
+
+        conn.execute("""
+            INSERT INTO feature_hunter_cooldowns(user_id, last_attack)
+            VALUES (?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET last_attack=excluded.last_attack
+        """, (user.id, now))
+        conn.commit()
+
+    result = (
+        f"🎯 <b>شکار ثبت شد!</b>\n"
+        f"⚔️ آسیب سلاح: <b>{fmt_num(weapon_damage)}</b>\n"
+        f"🪖 آسیب سربازان: <b>{fmt_num(soldier_damage)}</b>\n"
+        f"💥 مجموع آسیب: <b>{fmt_num(damage)}</b>\n"
+        f"❤️ سلامتی باقی‌مانده هیولا: <b>{fmt_num(remaining)}</b>"
+    )
+    if remaining == 0:
+        result += "\n🏆 <b>هیولای امروز شکست خورد!</b>"
+    return True, result
+
+
+
+def dungeon_ensure_schema(conn):
+    columns = {
+        row["name"] for row in conn.execute(
+            "PRAGMA table_info(feature_dungeons)"
+        ).fetchall()
+    }
+    additions = {
+        "group_id": "INTEGER NOT NULL DEFAULT 0",
+        "wave_hp": "INTEGER NOT NULL DEFAULT 0",
+        "wave_max_hp": "INTEGER NOT NULL DEFAULT 0",
+    }
+    for name, definition in additions.items():
+        if name not in columns:
+            conn.execute(
+                f"ALTER TABLE feature_dungeons ADD COLUMN {name} {definition}"
+            )
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_dungeon_cooldowns (
+            dungeon_id INTEGER NOT NULL,
+            user_id INTEGER NOT NULL,
+            last_attack REAL NOT NULL DEFAULT 0,
+            PRIMARY KEY(dungeon_id, user_id)
+        )
+    """)
+
+
+def dungeon_active(conn, group_id):
+    return conn.execute("""
+        SELECT * FROM feature_dungeons
+        WHERE group_id=? AND status IN ('recruiting','running')
+        ORDER BY id DESC LIMIT 1
+    """, (group_id,)).fetchone()
+
+
+def dungeon_panel_text(group_id, show_rank=False):
+    with closing(db()) as conn:
+        dungeon_ensure_schema(conn)
+        room = dungeon_active(conn, group_id)
+        if not room:
+            conn.commit()
+            return (
+                "🏰 <b>سیاه‌چال گروهی</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                "هنوز سیاه‌چال فعالی در این گروه ساخته نشده است.\n"
+                "برای آغاز ماجراجویی، دکمهٔ ساخت سیاه‌چال را بزن."
+            )
+
+        members = conn.execute("""
+            SELECT m.user_id, m.damage, p.first_name, p.username
+            FROM feature_dungeon_members m
+            LEFT JOIN players p ON p.user_id=m.user_id
+            WHERE m.dungeon_id=?
+            ORDER BY m.damage DESC, m.user_id
+        """, (room["id"],)).fetchall()
+
+        status = "در حال عضوگیری" if room["status"] == "recruiting" else "در حال نبرد"
+        lines = [
+            "🏰 <b>سیاه‌چال گروهی</b>",
+            "━━━━━━━━━━━━━━━━━━",
+            f"🆔 سیاه‌چال: <b>#{room['id']}</b>",
+            f"📌 وضعیت: <b>{status}</b>",
+            f"👥 اعضا: <b>{len(members)} / 5</b>",
+        ]
+
+        if room["status"] == "running":
+            hp = max(0, int(room["wave_hp"]))
+            maximum = max(1, int(room["wave_max_hp"]))
+            filled = max(0, min(10, round(10 * hp / maximum)))
+            lines += [
+                f"🌊 موج: <b>{room['wave']} از ۳</b>",
+                f"👹 جان دشمن: <b>{fmt_num(hp)} / {fmt_num(maximum)}</b>",
+                "🟥" * filled + "⬛" * (10 - filled),
+            ]
+
+        lines += ["", "👥 <b>اعضای گروه</b>"]
+        if members:
+            for i, member in enumerate(members, 1):
+                name = member["first_name"] or member["username"] or str(member["user_id"])
+                lines.append(
+                    f"{i}. {escape(str(name)[:24])} — "
+                    f"{fmt_num(member['damage'])} آسیب"
+                )
+        else:
+            lines.append("هنوز عضوی ثبت نشده است.")
+
+        if show_rank:
+            lines += ["", "🏆 <b>رتبه‌بندی آسیب اعضا</b>"]
+            if not members:
+                lines.append("هنوز آسیبی ثبت نشده است.")
+
+        conn.commit()
+        return "\n".join(lines)
+
+
+def dungeon_create(user, group_id):
+    if group_id == 0:
+        return False, "این قابلیت فقط در گروه فعال است."
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (user.id,)).fetchone():
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        dungeon_ensure_schema(conn)
+        active = dungeon_active(conn, group_id)
+        if active:
+            conn.rollback()
+            return False, "در این گروه یک سیاه‌چال فعال وجود دارد."
+        cur = conn.execute("""
+            INSERT INTO feature_dungeons
+            (leader_id, status, wave, created_at, ended_at,
+             group_id, wave_hp, wave_max_hp)
+            VALUES (?, 'recruiting', 0, ?, 0, ?, 0, 0)
+        """, (user.id, time.time(), group_id))
+        dungeon_id = cur.lastrowid
+        conn.execute("""
+            INSERT INTO feature_dungeon_members(dungeon_id,user_id,damage,status)
+            VALUES (?, ?, 0, 'joined')
+        """, (dungeon_id, user.id))
+        conn.commit()
+    return True, "🏰 سیاه‌چال ساخته شد! اعضای گروه می‌توانند با دکمهٔ پیوستن وارد شوند."
+
+
+def dungeon_join(user, group_id):
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (user.id,)).fetchone():
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        dungeon_ensure_schema(conn)
+        room = dungeon_active(conn, group_id)
+        if not room or room["status"] != "recruiting":
+            conn.rollback()
+            return False, "سیاه‌چالی برای عضوگیری وجود ندارد."
+        existing = conn.execute("""
+            SELECT 1 FROM feature_dungeon_members
+            WHERE dungeon_id=? AND user_id=?
+        """, (room["id"], user.id)).fetchone()
+        if existing:
+            conn.rollback()
+            return False, "تو از قبل عضو این سیاه‌چال هستی."
+        count = conn.execute("""
+            SELECT COUNT(*) FROM feature_dungeon_members WHERE dungeon_id=?
+        """, (room["id"],)).fetchone()[0]
+        if count >= 5:
+            conn.rollback()
+            return False, "ظرفیت سیاه‌چال تکمیل است؛ حداکثر ۵ نفر."
+        conn.execute("""
+            INSERT INTO feature_dungeon_members(dungeon_id,user_id,damage,status)
+            VALUES (?, ?, 0, 'joined')
+        """, (room["id"], user.id))
+        conn.commit()
+    return True, "✅ به سیاه‌چال پیوستی."
+
+
+def dungeon_start(user, group_id):
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        dungeon_ensure_schema(conn)
+        room = dungeon_active(conn, group_id)
+        if not room or room["status"] != "recruiting":
+            conn.rollback()
+            return False, "سیاه‌چال آمادهٔ شروع نیست."
+        if int(room["leader_id"]) != user.id:
+            conn.rollback()
+            return False, "فقط رهبر سیاه‌چال می‌تواند نبرد را شروع کند."
+        count = conn.execute("""
+            SELECT COUNT(*) FROM feature_dungeon_members WHERE dungeon_id=?
+        """, (room["id"],)).fetchone()[0]
+        if count < 2:
+            conn.rollback()
+            return False, "برای شروع نبرد حداقل ۲ بازیکن لازم است."
+        conn.execute("""
+            UPDATE feature_dungeons
+            SET status='running', wave=1, wave_hp=12000, wave_max_hp=12000
+            WHERE id=?
+        """, (room["id"],))
+        conn.commit()
+    return True, "⚔️ نبرد سیاه‌چال آغاز شد! موج اول ظاهر شد."
+
+
+def dungeon_attack(user, group_id):
+    now = time.time()
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        dungeon_ensure_schema(conn)
+        room = dungeon_active(conn, group_id)
+        if not room or room["status"] != "running":
+            conn.rollback()
+            return False, "در این گروه نبرد فعالی وجود ندارد."
+        member = conn.execute("""
+            SELECT 1 FROM feature_dungeon_members
+            WHERE dungeon_id=? AND user_id=?
+        """, (room["id"], user.id)).fetchone()
+        if not member:
+            conn.rollback()
+            return False, "ابتدا باید عضو این سیاه‌چال شوی."
+
+        player = conn.execute(
+            "SELECT * FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+        if not player:
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        if int(player["hp"]) <= 0 or player["death_time"]:
+            conn.rollback()
+            return False, "💀 در دوران احیا نمی‌توانی حمله کنی."
+
+        cooldown = conn.execute("""
+            SELECT last_attack FROM feature_dungeon_cooldowns
+            WHERE dungeon_id=? AND user_id=?
+        """, (room["id"], user.id)).fetchone()
+        wait = max(0, int(
+            ATTACK_COOLDOWN -
+            (now - float(cooldown["last_attack"] if cooldown else 0)) + 0.999
+        ))
+        if wait:
+            conn.rollback()
+            return False, f"⏳ برای حملهٔ بعدی {wait} ثانیه صبر کن."
+
+        weapon = player["weapon"]
+        stats = WEAPONS.get(weapon, WEAPONS["خنجر زنگ‌زده"])
+        weapon_damage = random.randint(*stats["damage"])
+        soldier_damage = 0
+        troops = conn.execute(
+            "SELECT soldier_type FROM soldier_units WHERE user_id=?",
+            (user.id,)
+        ).fetchall()
+        for troop in troops:
+            spec = SOLDIER_TYPES.get(
+                troop["soldier_type"], SOLDIER_TYPES["infantry"]
+            )
+            soldier_damage += random.randint(*spec["damage"])
+
+        damage = max(1, weapon_damage + soldier_damage)
+        damage = min(damage, int(room["wave_hp"]))
+        remaining = int(room["wave_hp"]) - damage
+        wave = int(room["wave"])
+        completed = False
+
+        conn.execute("""
+            UPDATE feature_dungeon_members
+            SET damage=damage+?
+            WHERE dungeon_id=? AND user_id=?
+        """, (damage, room["id"], user.id))
+
+        if remaining <= 0:
+            if wave >= 3:
+                conn.execute("""
+                    UPDATE feature_dungeons
+                    SET status='completed', wave_hp=0, ended_at=?
+                    WHERE id=?
+                """, (now, room["id"]))
+                completed = True
+            else:
+                next_wave = wave + 1
+                next_hp = {2: 18000, 3: 25000}[next_wave]
+                conn.execute("""
+                    UPDATE feature_dungeons
+                    SET wave=?, wave_hp=?, wave_max_hp=?
+                    WHERE id=?
+                """, (next_wave, next_hp, next_hp, room["id"]))
+        else:
+            conn.execute("""
+                UPDATE feature_dungeons SET wave_hp=? WHERE id=?
+            """, (remaining, room["id"]))
+
+        conn.execute("""
+            INSERT INTO feature_dungeon_cooldowns(dungeon_id,user_id,last_attack)
+            VALUES (?, ?, ?)
+            ON CONFLICT(dungeon_id,user_id)
+            DO UPDATE SET last_attack=excluded.last_attack
+        """, (room["id"], user.id, now))
+        conn.commit()
+
+    result = (
+        f"⚔️ آسیب سلاح: <b>{fmt_num(weapon_damage)}</b>\n"
+        f"🪖 آسیب سربازان: <b>{fmt_num(soldier_damage)}</b>\n"
+        f"💥 مجموع آسیب: <b>{fmt_num(damage)}</b>"
+    )
+    if remaining <= 0:
+        result += (
+            "\n🏆 هر سه موج شکست خوردند؛ سیاه‌چال با موفقیت تمام شد!"
+            if completed else f"\n🌊 موج {wave} شکست خورد؛ موج بعدی آغاز شد!"
+        )
+    else:
+        result += f"\n❤️ جان باقی‌مانده دشمن: <b>{fmt_num(remaining)}</b>"
+    return True, result
+
+
+
+
+RELIC_CATALOG = {
+    "sun": ("🜂 سنگ خورشید", "معمولی", "سنگی با انرژی گرم و باستانی"),
+    "moon": ("🌙 هلال ماه", "معمولی", "تکه‌ای از یک نشان ماه‌گون"),
+    "rune": ("🔮 لوح رونیک", "کمیاب", "لوحی پوشیده از نشانه‌های جادویی"),
+    "crown": ("👑 تاج فراموش‌شده", "کمیاب", "تاجی از پادشاهی گمشده"),
+    "eye": ("👁 چشم ناظر", "حماسی", "چشمی که رازهای پنهان را می‌بیند"),
+    "heart": ("❤️ قلب اژدها", "حماسی", "قلبی که هنوز نیروی آتش دارد"),
+    "void": ("🌌 مهر خلأ", "افسانه‌ای", "مُهری از ژرفای جهان"),
+    "divine": ("✨ هسته الوهیت", "افسانه‌ای", "اثری با نیرویی ناشناخته"),
+}
+
+
+def relic_ensure_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_relic_discoveries (
+            user_id INTEGER NOT NULL,
+            day_key TEXT NOT NULL,
+            discovered_at REAL NOT NULL,
+            PRIMARY KEY(user_id, day_key)
+        )
+    """)
+
+
+def relic_panel_text(uid):
+    import time
+    with closing(db()) as conn:
+        relic_ensure_schema(conn)
+        rows = conn.execute(
+            "SELECT relic_key, level FROM feature_relics WHERE user_id=? ORDER BY acquired_at",
+            (uid,)
+        ).fetchall()
+
+    lines = [
+        game_header("🏺 کلکسیون آثار باستانی").rstrip(),
+        f"📚 آثار کشف‌شده: <b>{len(rows)}/{len(RELIC_CATALOG)}</b>",
+        ""
+    ]
+    if not rows:
+        lines.append("هنوز هیچ اثر باستانی کشف نکرده‌ای.")
+    else:
+        for row in rows:
+            item = RELIC_CATALOG.get(row["relic_key"])
+            if item:
+                lines.append(
+                    f"{item[0]} | {item[1]} | سطح <b>{row['level']}</b>"
+                )
+    lines += ["", "🔎 روزانه یک بار فرصت کشف اثر داری."]
+    return "\n".join(lines)
+
+
+def relic_discover(user):
+    import random
+    import time
+
+    uid = user.id
+    day_key = time.strftime("%Y-%m-%d")
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (uid,)).fetchone():
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        relic_ensure_schema(conn)
+
+        used = conn.execute(
+            "SELECT 1 FROM feature_relic_discoveries WHERE user_id=? AND day_key=?",
+            (uid, day_key)
+        ).fetchone()
+        if used:
+            conn.rollback()
+            return False, "⏳ فرصت کشف امروزت را استفاده کرده‌ای."
+
+        owned = {
+            row["relic_key"] for row in conn.execute(
+                "SELECT relic_key FROM feature_relics WHERE user_id=?",
+                (uid,)
+            ).fetchall()
+        }
+        available = [key for key in RELIC_CATALOG if key not in owned]
+        if not available:
+            conn.rollback()
+            return False, "🏆 کلکسیون آثار باستانی‌ات کامل شده است!"
+
+        key = random.choice(available)
+        conn.execute(
+            "INSERT INTO feature_relic_discoveries(user_id,day_key,discovered_at) VALUES(?,?,?)",
+            (uid, day_key, time.time())
+        )
+        conn.execute(
+            "INSERT INTO feature_relics(user_id,relic_key,level,acquired_at) VALUES(?,?,1,?)",
+            (uid, key, time.time())
+        )
+        conn.commit()
+
+    name, rarity, description = RELIC_CATALOG[key]
+    return True, (
+        f"🎉 اثر تازه کشف شد!\n\n{name}\n"
+        f"💎 کمیابی: {rarity}\n"
+        f"📜 {description}\n"
+        "⭐ سطح اولیه: ۱"
+    )
+
+
+def relic_upgrade(user):
+    uid = user.id
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (uid,)).fetchone():
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        row = conn.execute(
+            "SELECT relic_key, level FROM feature_relics "
+            "WHERE user_id=? ORDER BY level ASC, acquired_at ASC LIMIT 1",
+            (uid,)
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            return False, "ابتدا یک اثر باستانی کشف کن."
+
+        if int(row["level"]) >= 40:
+            conn.rollback()
+            return False, "سطح تمام آثار تو به حداکثر ۴۰ رسیده است."
+
+        conn.execute(
+            "UPDATE feature_relics SET level=level+1 WHERE user_id=? AND relic_key=?",
+            (uid, row["relic_key"])
+        )
+        conn.commit()
+
+    item = RELIC_CATALOG.get(row["relic_key"])
+    name = item[0] if item else row["relic_key"]
+    return True, f"✨ {name} به سطح {int(row['level']) + 1} ارتقا یافت."
+
+
+
+
+def tournament_ensure_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_tournament_matches (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tournament_id INTEGER NOT NULL,
+            player1_id INTEGER NOT NULL,
+            player2_id INTEGER NOT NULL,
+            winner_id INTEGER NOT NULL,
+            player1_hp INTEGER NOT NULL,
+            player2_hp INTEGER NOT NULL,
+            created_at REAL NOT NULL,
+            UNIQUE(tournament_id, player1_id, player2_id)
+        )
+    """)
+    conn.execute("""
+        CREATE INDEX IF NOT EXISTS idx_tournament_matches_week
+        ON feature_tournament_matches(tournament_id)
+    """)
+
+
+def tournament_current(conn):
+    week_key = time.strftime("%G-W%V")
+    now = time.time()
+
+    conn.execute(
+        """UPDATE feature_tournaments
+           SET status='completed',
+               ended_at=CASE WHEN ended_at=0 THEN ? ELSE ended_at END
+           WHERE week_key<>? AND status<>'completed'""",
+        (now, week_key)
+    )
+
+    conn.execute(
+        """INSERT OR IGNORE INTO feature_tournaments
+           (week_key, status, started_at)
+           VALUES (?, 'registration', ?)""",
+        (week_key, now)
+    )
+
+    return conn.execute(
+        "SELECT * FROM feature_tournaments WHERE week_key=?",
+        (week_key,)
+    ).fetchone()
+
+def tournament_register(user):
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (user.id,)).fetchone():
+            conn.rollback()
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        tournament_ensure_schema(conn)
+        tournament = tournament_current(conn)
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO feature_tournament_entries
+               (tournament_id, user_id)
+               VALUES (?, ?)""",
+            (tournament["id"], user.id)
+        )
+        conn.commit()
+        if cur.rowcount:
+            return True, "✅ با موفقیت در تورنمنت این هفته ثبت‌نام شدی."
+        return True, "ℹ️ از قبل در تورنمنت این هفته ثبت‌نام کرده‌ای."
+
+
+def tournament_player_stats(conn, user_id):
+    player = conn.execute(
+        "SELECT weapon, armor FROM players WHERE user_id=?",
+        (user_id,)
+    ).fetchone()
+    if not player:
+        return None
+
+    weapon = str(player["weapon"] or "خنجر زنگ‌زده")
+    weapon_spec = WEAPONS.get(weapon, WEAPONS["خنجر زنگ‌زده"])
+
+    troops = conn.execute(
+        "SELECT soldier_type FROM soldier_units WHERE user_id=?",
+        (user_id,)
+    ).fetchall()
+
+    bonus = 0
+    active_skin = conn.execute(
+        """SELECT i.skin_key
+           FROM player_weapon_skin p
+           JOIN weapon_skin_inventory i ON i.id=p.inventory_id
+           WHERE p.user_id=? AND p.weapon_key=? AND i.user_id=?""",
+        (user_id, weapon, user_id)
+    ).fetchone()
+
+    if active_skin:
+        skin_spec = SKIN_CATALOG.get(active_skin["skin_key"])
+        if skin_spec and skin_spec["weapon"] == weapon:
+            bonus = int(skin_spec["bonus"])
+
+    return {
+        "weapon_damage": weapon_spec["damage"],
+        "skin_bonus": bonus,
+        "armor": str(player["armor"] or "خرقه کهنه"),
+        "troops": [
+            SOLDIER_TYPES.get(
+                troop["soldier_type"], SOLDIER_TYPES["infantry"]
+            )["damage"]
+            for troop in troops
+        ]
+    }
+
+
+def tournament_simulate(conn, player1_id, player2_id):
+    stats = {
+        player1_id: tournament_player_stats(conn, player1_id),
+        player2_id: tournament_player_stats(conn, player2_id)
+    }
+    if not stats[player1_id] or not stats[player2_id]:
+        raise ValueError("اطلاعات یکی از بازیکنان پیدا نشد.")
+
+    hp = {player1_id: 1000, player2_id: 1000}
+    order = [player1_id, player2_id]
+    random.shuffle(order)
+
+    # نبرد کاملاً مجازی؛ حداکثر ۲۰ نوبت و بدون تغییر منابع واقعی.
+    for turn in range(20):
+        attacker = order[turn % 2]
+        defender = player2_id if attacker == player1_id else player1_id
+        spec = stats[attacker]
+
+        weapon_damage = random.randint(*spec["weapon_damage"])
+        if spec["skin_bonus"]:
+            weapon_damage = int(round(
+                weapon_damage * (100 + spec["skin_bonus"]) / 100
+            ))
+
+        soldier_damage = sum(
+            random.randint(*damage_range)
+            for damage_range in spec["troops"]
+        )
+        raw_damage = weapon_damage + soldier_damage
+        defense = armor_reduction(stats[defender]["armor"])
+        damage = max(1, round(raw_damage * (100 - defense) / 100))
+        hp[defender] = max(0, hp[defender] - damage)
+
+        if hp[defender] <= 0:
+            break
+
+    if hp[player1_id] == hp[player2_id]:
+        winner = random.choice([player1_id, player2_id])
+    else:
+        winner = max(hp, key=hp.get)
+
+    return winner, hp[player1_id], hp[player2_id]
+
+
+def tournament_find_opponent(user):
+    with closing(db()) as conn:
+        tournament_ensure_schema(conn)
+        conn.execute("BEGIN IMMEDIATE")
+        tournament = tournament_current(conn)
+        tid = tournament["id"]
+
+        registered = conn.execute(
+            """SELECT 1 FROM feature_tournament_entries
+               WHERE tournament_id=? AND user_id=?""",
+            (tid, user.id)
+        ).fetchone()
+
+        if not registered:
+            conn.rollback()
+            return False, "ابتدا با دکمهٔ ثبت‌نام وارد تورنمنت شو."
+
+        candidates = conn.execute(
+            """SELECT e.user_id
+               FROM feature_tournament_entries e
+               WHERE e.tournament_id=? AND e.user_id<>?
+               AND NOT EXISTS (
+                   SELECT 1 FROM feature_tournament_matches m
+                   WHERE m.tournament_id=e.tournament_id
+                   AND (
+                       (m.player1_id=? AND m.player2_id=e.user_id)
+                       OR
+                       (m.player2_id=? AND m.player1_id=e.user_id)
+                   )
+               )""",
+            (tid, user.id, user.id, user.id)
+        ).fetchall()
+
+        if not candidates:
+            conn.rollback()
+            return False, "فعلاً حریف ثبت‌نام‌شدهٔ جدیدی برایت باقی نمانده است."
+
+        opponent_id = random.choice(candidates)["user_id"]
+
+        try:
+            winner, hp1, hp2 = tournament_simulate(
+                conn, user.id, opponent_id
+            )
+        except ValueError as exc:
+            conn.rollback()
+            return False, str(exc)
+
+        now = time.time()
+        conn.execute(
+            """INSERT INTO feature_tournament_matches
+               (tournament_id, player1_id, player2_id, winner_id,
+                player1_hp, player2_hp, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+            (tid, user.id, opponent_id, winner, hp1, hp2, now)
+        )
+
+        loser = opponent_id if winner == user.id else user.id
+        conn.execute(
+            """UPDATE feature_tournament_entries
+               SET wins=wins+1, points=points+3
+               WHERE tournament_id=? AND user_id=?""",
+            (tid, winner)
+        )
+        conn.execute(
+            """UPDATE feature_tournament_entries
+               SET losses=losses+1
+               WHERE tournament_id=? AND user_id=?""",
+            (tid, loser)
+        )
+        conn.commit()
+
+    with closing(db()) as conn:
+        winner_row = conn.execute(
+            "SELECT first_name FROM players WHERE user_id=?",
+            (winner,)
+        ).fetchone()
+        opponent_row = conn.execute(
+            "SELECT first_name FROM players WHERE user_id=?",
+            (opponent_id,)
+        ).fetchone()
+
+    winner_name = escape(
+        (winner_row["first_name"] if winner_row else "بازیکن")
+    )
+    opponent_name = escape(
+        (opponent_row["first_name"] if opponent_row else "بازیکن")
+    )
+
+    if winner == user.id:
+        result = f"🏆 پیروز شدی! حریف: <b>{opponent_name}</b>"
+    else:
+        result = f"⚔️ این مسابقه را باختی. حریف: <b>{opponent_name}</b>"
+
+    return True, (
+        f"{result}\n"
+        f"❤️ جان مجازی تو: <b>{hp1}</b>\n"
+        f"❤️ جان مجازی حریف: <b>{hp2}</b>\n"
+        "⭐ امتیاز پیروزی: ۳"
+    )
+
+
+def tournament_panel_text(user_id, show_rank=False):
+    with closing(db()) as conn:
+        tournament_ensure_schema(conn)
+        tournament = tournament_current(conn)
+        tid = tournament["id"]
+
+        count = conn.execute(
+            """SELECT COUNT(*) AS n FROM feature_tournament_entries
+               WHERE tournament_id=?""",
+            (tid,)
+        ).fetchone()["n"]
+
+        mine = conn.execute(
+            """SELECT wins, losses, points
+               FROM feature_tournament_entries
+               WHERE tournament_id=? AND user_id=?""",
+            (tid, user_id)
+        ).fetchone()
+
+        lines = [
+            "<b>⚔️ تورنمنت هفتگی PvP</b>",
+            "━━━━━━━━━━━━━━",
+            f"📅 هفته: <b>{escape(tournament['week_key'])}</b>",
+            f"👥 شرکت‌کنندگان: <b>{count}</b>",
+            (
+                "✅ وضعیت تو: ثبت‌نام‌شده"
+                if mine else "📝 وضعیت تو: هنوز ثبت‌نام نکرده‌ای"
+            )
+        ]
+
+        if mine:
+            lines.extend([
+                f"🏆 برد: <b>{mine['wins']}</b>",
+                f"💔 باخت: <b>{mine['losses']}</b>",
+                f"⭐ امتیاز: <b>{mine['points']}</b>"
+            ])
+
+        if show_rank:
+            rows = conn.execute(
+                """SELECT p.first_name, e.wins, e.losses, e.points
+                   FROM feature_tournament_entries e
+                   JOIN players p ON p.user_id=e.user_id
+                   WHERE e.tournament_id=?
+                   ORDER BY e.points DESC, e.wins DESC, e.losses ASC
+                   LIMIT 10""",
+                (tid,)
+            ).fetchall()
+            lines.extend(["", "<b>🏆 رتبه‌بندی تورنمنت</b>"])
+            if not rows:
+                lines.append("هنوز بازیکنی ثبت‌نام نکرده است.")
+            for index, row in enumerate(rows, 1):
+                name = escape(row["first_name"] or "بازیکن")
+                lines.append(
+                    f"{index}. {name} — ⭐ {row['points']} "
+                    f"· برد {row['wins']} · باخت {row['losses']}"
+                )
+
+        return "\n".join(lines)
+
+
+CASTLE_ROOM_NAMES = {
+    "hall": "تالار اصلی",
+    "forge": "آهنگری",
+    "library": "کتابخانه",
+    "treasury": "خزانه",
+    "garden": "باغ",
+}
+
+
+def castle_create(user):
+    with closing(db()) as conn:
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (user.id,)).fetchone():
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        cur = conn.execute(
+            """INSERT OR IGNORE INTO feature_castles
+               (user_id, level, created_at) VALUES (?, 1, ?)""",
+            (user.id, time.time())
+        )
+        if cur.rowcount:
+            conn.executemany(
+                """INSERT OR IGNORE INTO feature_castle_rooms
+                   (user_id, room_key, level, upgraded_at)
+                   VALUES (?, ?, 0, 0)""",
+                [(user.id, key) for key in CASTLE_ROOM_NAMES]
+            )
+            conn.commit()
+            return True, "🏯 قلعهٔ شخصی تو ساخته شد!"
+        return True, "ℹ️ تو از قبل یک قلعهٔ شخصی داری."
+
+
+def castle_panel_text(user_id):
+    with closing(db()) as conn:
+        castle = conn.execute(
+            "SELECT level FROM feature_castles WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+
+        if not castle:
+            return (
+                "<b>🏯 قلعهٔ شخصی</b>\n"
+                "━━━━━━━━━━━━━━\n"
+                "هنوز قلعه‌ای نساخته‌ای. از دکمهٔ ساخت قلعه شروع کن."
+            )
+
+        rooms = conn.execute(
+            """SELECT room_key, level FROM feature_castle_rooms
+               WHERE user_id=? ORDER BY room_key""",
+            (user_id,)
+        ).fetchall()
+
+        lines = [
+            "<b>🏯 قلعهٔ شخصی تو</b>",
+            "━━━━━━━━━━━━━━",
+            f"⭐ سطح قلعه: <b>{castle['level']}</b>",
+            "🏗 <b>اتاق‌های قلعه</b>"
+        ]
+
+        for room in rooms:
+            name = CASTLE_ROOM_NAMES.get(
+                room["room_key"], room["room_key"]
+            )
+            level = int(room["level"])
+            state = f"سطح {level}" if level > 0 else "هنوز ارتقا نیافته"
+            lines.append(f"▫️ <b>{name}</b>: {state}")
+
+        lines.extend([
+            "",
+            "🔒 ارتقای اتاق‌ها و تولید منابع در مرحلهٔ بعد فعال می‌شود."
+        ])
+        return "\n".join(lines)
+
+
+WORLD_REGIONS = {
+    "cursed_forest": ("🌲 جنگل نفرین‌شده", "جنگلی تاریک با درختان باستانی و رازهای پنهان."),
+    "ash_desert": ("🏜 بیابان خاکستر", "سرزمینی سوزان پوشیده از خاکستر و ویرانه‌های کهن."),
+    "frozen_land": ("❄️ سرزمین یخ‌زده", "دشت‌هایی یخی که سرمای جادویی بر آن‌ها فرمان می‌راند."),
+    "fire_mountains": ("🌋 کوهستان آتش", "کوه‌هایی آتشفشانی با رودهای گدازه و غارهای داغ."),
+    "shadow_realm": ("🌑 قلمرو سایه‌ها", "منطقه‌ای مرموز که نور در آن به‌سختی نفوذ می‌کند."),
+}
+
+
+def world_map_ensure(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_world_regions (
+            region_key TEXT PRIMARY KEY,
+            owner_id INTEGER DEFAULT 0,
+            level INTEGER NOT NULL DEFAULT 1,
+            updated_at REAL DEFAULT 0
+        )
+    """)
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_player_regions (
+            user_id INTEGER NOT NULL,
+            region_key TEXT NOT NULL,
+            discovered_at REAL NOT NULL,
+            PRIMARY KEY(user_id, region_key)
+        )
+    """)
+    conn.executemany(
+        """INSERT OR IGNORE INTO feature_world_regions
+           (region_key, owner_id, level, updated_at)
+           VALUES (?, 0, 1, 0)""",
+        [(key,) for key in WORLD_REGIONS]
+    )
+    conn.commit()
+
+
+def world_map_panel_text(user_id):
+    with closing(db()) as conn:
+        world_map_ensure(conn)
+        rows = conn.execute(
+            "SELECT region_key FROM feature_player_regions WHERE user_id=?",
+            (user_id,)
+        ).fetchall()
+        discovered = {row["region_key"] for row in rows}
+
+    lines = [
+        "<b>🗺 نقشهٔ جهان قلمرو دیو</b>",
+        "━━━━━━━━━━━━━━",
+        f"🔎 مناطق کشف‌شده: <b>{len(discovered)}/{len(WORLD_REGIONS)}</b>",
+        ""
+    ]
+    for key, (name, description) in WORLD_REGIONS.items():
+        if key in discovered:
+            lines.append(f"🟢 <b>{name}</b> — کشف‌شده")
+        else:
+            lines.append(f"🔒 <b>{name}</b> — ناشناخته")
+        lines.append(description)
+        lines.append("")
+    lines.append("برای کشف یک منطقهٔ ناشناخته، دکمهٔ کشف را بزن.")
+    return "\n".join(lines)
+
+
+def world_map_discover(user_id):
+    with closing(db()) as conn:
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (user_id,)).fetchone():
+            return False, "ابتدا در قلمرو ثبت‌نام کن."
+        world_map_ensure(conn)
+        discovered = {
+            row["region_key"] for row in conn.execute(
+                "SELECT region_key FROM feature_player_regions WHERE user_id=?",
+                (user_id,)
+            ).fetchall()
+        }
+        next_region = next(
+            ((key, data) for key, data in WORLD_REGIONS.items()
+             if key not in discovered),
+            None
+        )
+        if next_region is None:
+            return False, "🏆 تمام مناطق جهان را کشف کرده‌ای!"
+        key, (name, description) = next_region
+        conn.execute(
+            """INSERT OR IGNORE INTO feature_player_regions
+               (user_id, region_key, discovered_at) VALUES (?, ?, ?)""",
+            (user_id, key, time.time())
+        )
+        conn.commit()
+        return True, f"✨ منطقهٔ جدید کشف شد: <b>{name}</b>\n{description}"
+
+
+def quest_record_attack(conn, user_id, won, now):
+    day_key = time.strftime("%Y%m%d", time.localtime(now))
+    daily_key = "daily_attack_" + day_key
+
+    conn.execute(
+        """INSERT OR IGNORE INTO feature_quests
+           (user_id, quest_key, progress, status, started_at, completed_at)
+           VALUES (?, ?, 0, 'active', ?, 0)""",
+        (user_id, daily_key, now)
+    )
+    conn.execute(
+        """UPDATE feature_quests
+           SET progress=MIN(5, progress+1),
+               status=CASE WHEN progress+1>=5 THEN 'completed' ELSE 'active' END,
+               completed_at=CASE WHEN progress+1>=5 THEN ? ELSE completed_at END
+           WHERE user_id=? AND quest_key=? AND status='active'""",
+        (now, user_id, daily_key)
+    )
+
+    if won:
+        for stage, target in ((1, 1), (2, 2), (3, 3)):
+            quest_key = f"chain_victory_{stage}"
+            row = conn.execute(
+                "SELECT status FROM feature_quests WHERE user_id=? AND quest_key=?",
+                (user_id, quest_key)
+            ).fetchone()
+
+            if row and row["status"] == "completed":
+                continue
+
+            conn.execute(
+                """INSERT OR IGNORE INTO feature_quests
+                   (user_id, quest_key, progress, status, started_at, completed_at)
+                   VALUES (?, ?, 0, 'active', ?, 0)""",
+                (user_id, quest_key, now)
+            )
+            conn.execute(
+                """UPDATE feature_quests
+                   SET progress=MIN(?, progress+1),
+                       status=CASE WHEN progress+1>=? THEN 'completed' ELSE 'active' END,
+                       completed_at=CASE WHEN progress+1>=? THEN ? ELSE completed_at END
+                   WHERE user_id=? AND quest_key=? AND status='active'""",
+                (target, target, target, now, user_id, quest_key)
+            )
+            break
+
+
+def quest_panel_text(user_id):
+    with closing(db()) as check_conn:
+        if not check_conn.execute("SELECT 1 FROM players WHERE user_id=?", (user_id,)).fetchone():
+            return "ابتدا در قلمرو ثبت‌نام کن."
+    now = time.time()
+    day_key = time.strftime("%Y%m%d", time.localtime(now))
+    daily_key = "daily_attack_" + day_key
+
+    with closing(db()) as conn:
+        conn.execute(
+            """INSERT OR IGNORE INTO feature_quests
+               (user_id, quest_key, progress, status, started_at, completed_at)
+               VALUES (?, ?, 0, 'active', ?, 0)""",
+            (user_id, daily_key, now)
+        )
+        conn.execute(
+            """INSERT OR IGNORE INTO feature_quests
+               (user_id, quest_key, progress, status, started_at, completed_at)
+               VALUES (?, 'chain_victory_1', 0, 'active', ?, 0)""",
+            (user_id, now)
+        )
+        conn.commit()
+
+        daily = conn.execute(
+            "SELECT progress, status FROM feature_quests WHERE user_id=? AND quest_key=?",
+            (user_id, daily_key)
+        ).fetchone()
+
+        chain = None
+        for stage, target in ((1, 1), (2, 2), (3, 3)):
+            row = conn.execute(
+                "SELECT progress, status FROM feature_quests WHERE user_id=? AND quest_key=?",
+                (user_id, f"chain_victory_{stage}")
+            ).fetchone()
+            if row is None or row["status"] != "completed":
+                chain = (stage, target, row["progress"] if row else 0)
+                break
+
+    daily_progress = min(5, int(daily["progress"] or 0))
+    daily_status = "تکمیل‌شده" if daily["status"] == "completed" else "در حال انجام"
+
+    lines = [
+        "<b>📜 مأموریت‌های قلمرو دیو</b>",
+        "━━━━━━━━━━━━━━",
+        "<b>☀️ مأموریت روزانه</b>",
+        f"⚔️ انجام حملهٔ موفق: <b>{daily_progress}/5</b>",
+        f"وضعیت: <b>{daily_status}</b>",
+        "",
+        "<b>⛓ مأموریت زنجیره‌ای پیروزی</b>"
+    ]
+
+    if chain is None:
+        lines.append("🏆 هر سه مرحلهٔ زنجیره تکمیل شده‌اند.")
+    else:
+        stage, target, progress = chain
+        lines.append(f"مرحلهٔ <b>{stage}/3</b> — پیروزی: <b>{progress}/{target}</b>")
+        lines.append("با پیروزی در نبردهای واقعی، مرحله را کامل کن.")
+
+    lines.extend([
+        "",
+        "ℹ️ این نسخه فعلاً بدون پاداش اقتصادی است."
+    ])
+    return "\n".join(lines)
+
+
+
+ACHIEVEMENT_CATALOG = {
+    "first_attack": ("جنگجوی تازه‌کار", "اولین حمله", "shots", 1),
+    "veteran": ("جنگجوی باتجربه", "۱۰۰ حمله", "shots", 100),
+    "first_win": ("فاتح میدان", "اولین پیروزی", "wins", 1),
+    "legend": ("افسانه نبرد", "۱۰۰ پیروزی", "wins", 100),
+    "level_10": ("جنگجوی قدرتمند", "رسیدن به سطح ۱۰", "level", 10),
+    "level_40": ("قهرمان قلمرو", "رسیدن به سطح ۴۰", "level", 40),
+}
+
+
+def achievement_ensure_schema(conn):
+    conn.execute("""
+        CREATE TABLE IF NOT EXISTS feature_player_titles (
+            user_id INTEGER PRIMARY KEY,
+            achievement_key TEXT NOT NULL DEFAULT '',
+            updated_at REAL NOT NULL DEFAULT 0
+        )
+    """)
+
+
+def achievement_sync(user_id):
+    with closing(db()) as conn:
+        achievement_ensure_schema(conn)
+        player = conn.execute(
+            "SELECT shots, wins, level FROM players WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        if player is None:
+            return []
+        values = {
+            "shots": int(player["shots"] or 0),
+            "wins": int(player["wins"] or 0),
+            "level": int(player["level"] or 1),
+        }
+        unlocked = []
+        now = time.time()
+        for key, item in ACHIEVEMENT_CATALOG.items():
+            title, description, field, target = item
+            progress = min(values[field], target)
+            conn.execute("""
+                INSERT INTO feature_achievements
+                    (user_id, achievement_key, progress, unlocked_at)
+                VALUES (?, ?, ?, ?)
+                ON CONFLICT(user_id, achievement_key) DO UPDATE SET
+                    progress=MAX(feature_achievements.progress, excluded.progress),
+                    unlocked_at=CASE
+                        WHEN feature_achievements.unlocked_at=0
+                             AND excluded.progress>=?
+                        THEN ?
+                        ELSE feature_achievements.unlocked_at
+                    END
+            """, (user_id, key, progress,
+                  now if progress >= target else 0, target, now))
+            row = conn.execute("""
+                SELECT unlocked_at FROM feature_achievements
+                WHERE user_id=? AND achievement_key=?
+            """, (user_id, key)).fetchone()
+            if row and float(row["unlocked_at"] or 0) > 0:
+                unlocked.append(key)
+        conn.commit()
+        return unlocked
+
+
+def achievement_title_text(user_id):
+    with closing(db()) as conn:
+        achievement_ensure_schema(conn)
+        row = conn.execute(
+            "SELECT achievement_key FROM feature_player_titles WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        if not row or not row["achievement_key"]:
+            return ""
+        item = ACHIEVEMENT_CATALOG.get(row["achievement_key"])
+        if not item:
+            return ""
+        return item[0]
+
+
+def achievements_panel_text(user_id):
+    unlocked = achievement_sync(user_id)
+    with closing(db()) as conn:
+        row = conn.execute(
+            "SELECT achievement_key FROM feature_player_titles WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        selected = row["achievement_key"] if row else ""
+    lines = [
+        "<b>🏆 دستاوردها و عنوان‌ها</b>",
+        "━━━━━━━━━━━━━━━━━━",
+        "با پیشرفت در بازی، عنوان‌های جدید آزاد می‌شوند.",
+        ""
+    ]
+    for key, item in ACHIEVEMENT_CATALOG.items():
+        title, description, field, target = item
+        mark = "✅" if key in unlocked else "🔒"
+        active = " 👑 عنوان فعال" if key == selected else ""
+        lines.append(f"{mark} <b>{title}</b> — {description}{active}")
+    lines.extend([
+        "",
+        "برای انتخاب عنوان، از دکمه‌های زیر استفاده کن.",
+        "عنوان انتخابی در شناسنامهٔ جنگجو نمایش داده می‌شود."
+    ])
+    return "\n".join(lines)
+
+
+def achievement_select_title(user_id, achievement_key):
+    if achievement_key not in ACHIEVEMENT_CATALOG:
+        return False, "عنوان معتبر نیست."
+    unlocked = achievement_sync(user_id)
+    if achievement_key not in unlocked:
+        return False, "🔒 این عنوان هنوز آزاد نشده است."
+    with closing(db()) as conn:
+        achievement_ensure_schema(conn)
+        conn.execute("""
+            INSERT INTO feature_player_titles
+                (user_id, achievement_key, updated_at)
+            VALUES (?, ?, ?)
+            ON CONFLICT(user_id) DO UPDATE SET
+                achievement_key=excluded.achievement_key,
+                updated_at=excluded.updated_at
+        """, (user_id, achievement_key, time.time()))
+        conn.commit()
+    return True, "👑 عنوان جدید با موفقیت انتخاب شد."
+
+
+def evolution_panel_text(user_id):
+    with closing(db()) as conn:
+        if not conn.execute("SELECT 1 FROM players WHERE user_id=?", (user_id,)).fetchone():
+            return "ابتدا در قلمرو ثبت‌نام کن."
+        row = conn.execute(
+            "SELECT race_key, evolution_level FROM feature_evolution WHERE user_id=?",
+            (user_id,)
+        ).fetchone()
+        if row is None:
+            conn.execute(
+                """INSERT OR IGNORE INTO feature_evolution
+                   (user_id, race_key, evolution_level, updated_at)
+                   VALUES (?, 'default', 0, ?)""",
+                (user_id, time.time())
+            )
+            conn.commit()
+            row = conn.execute(
+                "SELECT race_key, evolution_level FROM feature_evolution WHERE user_id=?",
+                (user_id,)
+            ).fetchone()
+
+    race = row["race_key"] or "default"
+    level = int(row["evolution_level"] or 0)
+    return "\n".join([
+        "<b>🧬 تکامل نژاد</b>",
+        "━━━━━━━━━━━━━━",
+        f"🧬 نژاد ثبت‌شده: <b>{race}</b>",
+        f"⭐ سطح تکامل: <b>{level}</b>",
+        "",
+        "🔒 مسیرهای اختصاصی نژاد پس از تعریف نژادهای بازی فعال می‌شوند.",
+        "⚔️ قدرت‌ها و هزینه‌های تکامل هنوز فعال نشده‌اند.",
+        "اطلاعات فعلی بازیکن بدون تغییر حفظ شده است."
+    ])
+
+
+def feature_menu_text(key, guide=False):
+    item = FEATURE_MENU_DATA[key]
+    if guide:
+        return (
+            f"<b>{item[1]}</b>\n━━━━━━━━━━━━━━\n"
+            f"📖 <b>راهنمای استفاده</b>\n{item[3]}\n\n"
+            "🚀 <b>شروع:</b>\nوضعیت و اطلاعات این قابلیت را بررسی کن."
+        )
+    return (
+        f"<b>{item[1]}</b>\n━━━━━━━━━━━━━━\n"
+        f"{item[2]}\n\n💠 <b>روش کار:</b>\n{item[3]}\n\n"
+        "برای راهنمای بیشتر دکمهٔ زیر را انتخاب کن."
+    )
+
+
+
+def feature_menu_keyboard(key, guide=False, user_id=None):
+    kb = types.InlineKeyboardMarkup(row_width=1)
+
+    if key == "tournament" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "📝 ثبت‌نام در تورنمنت",
+            callback_data="feature:register:tournament"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "⚔️ پیدا کردن حریف تصادفی",
+            callback_data="feature:match:tournament"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🏆 رتبه‌بندی تورنمنت",
+            callback_data="feature:rank:tournament"
+        ))
+
+    if key == "dungeon" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "🏰 ساخت سیاه‌چال", callback_data="feature:create:dungeon"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "👥 پیوستن به سیاه‌چال", callback_data="feature:join:dungeon"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "⚔️ شروع نبرد", callback_data="feature:start:dungeon"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🗡 حمله به دشمن", callback_data="feature:attack:dungeon"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🏆 رتبه‌بندی آسیب", callback_data="feature:rank:dungeon"
+        ))
+
+    if key == "hunter" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "⚔️ حمله به هیولای امروز", callback_data="feature:attack:hunter"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🏆 رتبه‌بندی شکار", callback_data="feature:rank:hunter"
+        ))
+
+    if key == "relic" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "🔎 کشف اثر باستانی", callback_data="feature:discover:relic"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "📚 کلکسیون من", callback_data="feature:collection:relic"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "⬆️ ارتقای یک اثر", callback_data="feature:upgrade:relic"
+        ))
+
+    if key == "boss" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "⚔️ حمله به باس جهانی", callback_data="feature:attack:boss"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🏆 رتبه‌بندی آسیب", callback_data="feature:rank:boss"
+        ))
+
+    if key == "castle" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "🏗 ساخت قلعه", callback_data="feature:create:castle"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🏯 وضعیت قلعه و اتاق‌ها", callback_data="feature:status:castle"
+        ))
+
+    if key == "world" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "🔎 کشف منطقهٔ بعدی", callback_data="feature:discover:world"
+        ))
+        kb.add(types.InlineKeyboardButton(
+            "🗺 نمایش نقشه و وضعیت", callback_data="feature:status:world"
+        ))
+
+    if key == "evolution" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "🧬 وضعیت تکامل من", callback_data="feature:status:evolution"
+        ))
+
+    if key == "achievements" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "🏆 مشاهدهٔ دستاوردها",
+            callback_data="feature:status:achievements"
+        ))
+        unlocked_titles = achievement_sync(user_id) if user_id is not None else []
+        for achievement_key, item in ACHIEVEMENT_CATALOG.items():
+            if achievement_key in unlocked_titles:
+                kb.add(types.InlineKeyboardButton(
+                    "👑 انتخاب: " + item[0],
+                    callback_data=f"feature:title_{achievement_key}:achievements"
+                ))
+
+    if key == "quests" and not guide:
+        kb.add(types.InlineKeyboardButton(
+            "📜 مشاهدهٔ مأموریت‌ها", callback_data="feature:status:quests"
+        ))
+
+    label = "🔙 بازگشت به معرفی" if guide else "📖 راهنمای استفاده"
+    action = "home" if guide else "help"
+    kb.add(types.InlineKeyboardButton(
+        label, callback_data=f"feature:{action}:{key}"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔄 بروزرسانی", callback_data=f"feature:home:{key}"
+    ))
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به منوی اصلی", callback_data="nav:main"
+    ))
+    return kb
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("feature:"))
+@in_place_ui_callback
+def feature_menu_callback(call):
+    parts = call.data.split(":")
+    if len(parts) != 3:
+        bot.answer_callback_query(call.id)
+        return
+
+    action, key = parts[1], parts[2]
+    if key not in FEATURE_MENU_DATA:
+        bot.answer_callback_query(call.id, "درخواست معتبر نیست.")
+        return
+
+    if key == "dungeon" and call.message.chat.type == "private":
+        bot.answer_callback_query(
+            call.id, "⚠️ سیاه‌چال گروهی فقط در گروه فعال است.",
+            show_alert=True
+        )
+        return
+
+    if key == "boss" and call.message.chat.type == "private":
+        bot.answer_callback_query(
+            call.id,
+            "⚠️ باس جهانی فقط در گروه فعال است.",
+            show_alert=True
+        )
+        return
+
+    if key == "tournament" and action in ("register", "match", "rank"):
+        if action == "register":
+            ok, result = tournament_register(call.from_user)
+        elif action == "match":
+            ok, result = tournament_find_opponent(call.from_user)
+        else:
+            ok, result = True, ""
+
+        panel = tournament_panel_text(
+            call.from_user.id, show_rank=(action == "rank")
+        )
+        content = (result + "\n\n" if result else "") + panel
+        ui_send_text(
+            call.message.chat.id,
+            content,
+            reply_markup=feature_menu_keyboard("tournament"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id,
+            "انجام شد." if ok else result[:180],
+            show_alert=not ok
+        )
+        return
+
+    if key == "dungeon" and action in ("create", "join", "start", "attack", "rank"):
+        if action == "create":
+            ok, result = dungeon_create(call.from_user, call.message.chat.id)
+        elif action == "join":
+            ok, result = dungeon_join(call.from_user, call.message.chat.id)
+        elif action == "start":
+            ok, result = dungeon_start(call.from_user, call.message.chat.id)
+        elif action == "attack":
+            ok, result = dungeon_attack(call.from_user, call.message.chat.id)
+        else:
+            ok, result = True, ""
+
+        panel = dungeon_panel_text(
+            call.message.chat.id, show_rank=(action == "rank")
+        )
+        content = (result + "\n\n" if result else "") + panel
+        ui_send_text(
+            call.message.chat.id,
+            content,
+            reply_markup=feature_menu_keyboard("dungeon"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id, "انجام شد." if ok else result[:180],
+            show_alert=not ok
+        )
+        return
+
+    if key == "relic" and action in ("discover", "collection", "upgrade"):
+        if action == "discover":
+            ok, result = relic_discover(call.from_user)
+        elif action == "upgrade":
+            ok, result = relic_upgrade(call.from_user)
+        else:
+            ok, result = True, ""
+
+        panel = relic_panel_text(call.from_user.id)
+        content = (result + "\n\n" if result else "") + panel
+        ui_send_text(
+            call.message.chat.id,
+            content,
+            reply_markup=feature_menu_keyboard("relic"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id,
+            "انجام شد." if ok else result[:180],
+            show_alert=not ok
+        )
+        return
+
+    if action == "attack" and key == "boss":
+        ok, result = world_boss_attack(call.from_user,call.message.chat.id)
+        panel = world_boss_panel_text(call.message.chat.id)
+        ui_send_text(
+            call.message.chat.id,
+            result + "\n\n" + panel,
+            reply_markup=feature_menu_keyboard("boss"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(call.id, "حمله ثبت شد." if ok else result[:180], show_alert=not ok)
+        return
+
+    if action == "rank" and key == "boss":
+        ui_send_text(
+            call.message.chat.id,
+            world_boss_panel_text(call.message.chat.id,show_rank=True),
+            reply_markup=feature_menu_keyboard("boss"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(call.id)
+        return
+
+    if action == "attack" and key == "hunter":
+        ok, result = hunter_attack(call.from_user)
+        panel = hunter_panel_text()
+        ui_send_text(
+            call.message.chat.id,
+            result + "\n\n" + panel,
+            reply_markup=feature_menu_keyboard("hunter"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id, "شکار ثبت شد." if ok else result[:180],
+            show_alert=not ok
+        )
+        return
+
+    if action == "rank" and key == "hunter":
+        ui_send_text(
+            call.message.chat.id,
+            hunter_panel_text(show_rank=True),
+            reply_markup=feature_menu_keyboard("hunter"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(call.id)
+        return
+
+    if key == "achievements" and action == "status":
+        ui_send_text(
+            call.message.chat.id,
+            achievements_panel_text(call.from_user.id),
+            reply_markup=feature_menu_keyboard("achievements", user_id=call.from_user.id),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(call.id, "دستاوردها بروزرسانی شدند.")
+        return
+
+    if key == "achievements" and action.startswith("title_"):
+        achievement_key = action[len("title_"):]
+        ok, result = achievement_select_title(
+            call.from_user.id, achievement_key
+        )
+        ui_send_text(
+            call.message.chat.id,
+            result + "\n\n" + achievements_panel_text(call.from_user.id),
+            reply_markup=feature_menu_keyboard("achievements", user_id=call.from_user.id),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id, result[:180], show_alert=not ok
+        )
+        return
+
+    if key == "quests" and action == "status":
+        ui_send_text(
+            call.message.chat.id,
+            quest_panel_text(call.from_user.id),
+            reply_markup=feature_menu_keyboard("quests"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(call.id, "مأموریت‌ها نمایش داده شدند.")
+        return
+
+    if key == "evolution" and action == "status":
+        ui_send_text(
+            call.message.chat.id,
+            evolution_panel_text(call.from_user.id),
+            reply_markup=feature_menu_keyboard("evolution"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(call.id, "وضعیت تکامل نمایش داده شد.")
+        return
+
+    if key == "world" and action in ("discover", "status"):
+        if action == "discover":
+            ok, result = world_map_discover(call.from_user.id)
+        else:
+            ok, result = True, ""
+        panel = world_map_panel_text(call.from_user.id)
+        content = (result + "\n\n" if result else "") + panel
+        ui_send_text(
+            call.message.chat.id,
+            content,
+            reply_markup=feature_menu_keyboard("world"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id, "انجام شد." if ok else result[:180],
+            show_alert=not ok
+        )
+        return
+
+    if key == "castle" and action in ("create", "status", "rooms"):
+        if action == "create":
+            ok, result = castle_create(call.from_user)
+        else:
+            ok, result = True, ""
+        panel = castle_panel_text(call.from_user.id)
+        content = (result + "\n\n" if result else "") + panel
+        ui_send_text(
+            call.message.chat.id,
+            content,
+            reply_markup=feature_menu_keyboard("castle"),
+            parse_mode="HTML"
+        )
+        bot.answer_callback_query(
+            call.id, "انجام شد." if ok else result[:180],
+            show_alert=not ok
+        )
+        return
+
+    if action not in ("home", "help"):
+        bot.answer_callback_query(call.id, "درخواست معتبر نیست.")
+        return
+
+    guide = action == "help"
+    content = (
+        world_boss_panel_text(call.message.chat.id)
+        if key == "boss" and not guide
+        else dungeon_panel_text(call.message.chat.id)
+        if key == "dungeon" and not guide
+        else hunter_panel_text()
+        if key == "hunter" and not guide
+        else relic_panel_text(call.from_user.id)
+        if key == "relic" and not guide
+        else tournament_panel_text(call.from_user.id)
+        if key == "tournament" and not guide
+        else achievements_panel_text(call.from_user.id)
+        if key == "achievements" and not guide
+        else quest_panel_text(call.from_user.id)
+        if key == "quests" and not guide
+        else evolution_panel_text(call.from_user.id)
+        if key == "evolution" and not guide
+        else castle_panel_text(call.from_user.id)
+        if key == "castle" and not guide
+        else world_map_panel_text(call.from_user.id)
+        if key == "world" and not guide
+        else feature_menu_text(key, guide)
+    )
+    ui_send_text(
+        call.message.chat.id,
+        content,
+        reply_markup=feature_menu_keyboard(key, guide, call.from_user.id),
+        parse_mode="HTML"
+    )
+    bot.answer_callback_query(call.id)
+
+
 @bot.message_handler(func=lambda m: m.text is not None, content_types=["text"])
 def text_router(message):
+    if message.chat.type in ("group", "supergroup"):
+        now = time.time()
+        with closing(db()) as conn:
+            conn.execute(
+                """INSERT INTO feature_world_boss_groups
+                   (group_id, group_title, active, discovered_at, last_seen)
+                   VALUES (?, ?, 1, ?, ?)
+                   ON CONFLICT(group_id) DO UPDATE SET
+                   group_title=excluded.group_title,
+                   active=1,
+                   last_seen=excluded.last_seen""",
+                (message.chat.id, message.chat.title or "", now, now)
+            )
+            conn.commit()
     with closing(db()) as conn:
         conn.execute(
             "UPDATE players SET active_at=? WHERE user_id=?",
@@ -2258,6 +4326,35 @@ def text_router(message):
 
     if message.chat.type == "private" and not channel_member(message.from_user.id):
         send_join_gate(message.chat.id); return
+
+    feature_key = next(
+        (key for key, item in FEATURE_MENU_DATA.items() if item[0] == text),
+        None
+    )
+    if feature_key:
+        if feature_key == "boss" and message.chat.type == "private":
+            ui_send_text(message.chat.id, "⚠️ باس جهانی فقط در گروه فعال است.")
+            return
+
+        get_player(message.from_user)
+        ui_send_text(
+            message.chat.id,
+            world_boss_panel_text(message.chat.id) if feature_key == "boss"
+            else dungeon_panel_text(message.chat.id) if feature_key == "dungeon"
+            else hunter_panel_text() if feature_key == "hunter"
+            else relic_panel_text(message.from_user.id) if feature_key == "relic"
+            else tournament_panel_text(message.from_user.id) if feature_key == "tournament"
+            else achievements_panel_text(message.from_user.id) if feature_key == "achievements"
+            else quest_panel_text(message.from_user.id) if feature_key == "quests"
+            else evolution_panel_text(message.from_user.id) if feature_key == "evolution"
+            else castle_panel_text(message.from_user.id) if feature_key == "castle"
+            else world_map_panel_text(message.from_user.id) if feature_key == "world"
+            else feature_menu_text(feature_key),
+            reply_markup=feature_menu_keyboard(feature_key, user_id=message.from_user.id),
+            parse_mode="HTML"
+        )
+        return
+
     if message.chat.type == "private" and text == "دیو تبدیل جم":
         uid = message.from_user.id
         with closing(db()) as conn:
@@ -6154,6 +8251,59 @@ def confirm_receipt_command(message):
     except ApiTelegramException: pass
 
 
+
+
+@bot.my_chat_member_handler()
+def track_world_boss_group(update):
+    chat=update.chat
+    if chat.type not in ("group","supergroup"):
+        return
+    status=update.new_chat_member.status
+    active=1 if status in ("member","administrator") else 0
+    now=time.time()
+    with closing(db()) as conn:
+        conn.execute(
+            """INSERT INTO feature_world_boss_groups
+            (group_id,group_title,active,discovered_at,last_seen)
+            VALUES(?,?,?,?,?)
+            ON CONFLICT(group_id) DO UPDATE SET
+            group_title=excluded.group_title,
+            active=excluded.active,
+            last_seen=excluded.last_seen""",
+            (chat.id,chat.title or "",active,now,now)
+        )
+        conn.commit()
+
+
+
+def world_boss_scheduler():
+    import time
+    while True:
+        try:
+            with closing(db()) as conn:
+                conn.execute("CREATE TABLE IF NOT EXISTS feature_world_boss_announcements (boss_id INTEGER PRIMARY KEY, announced_at REAL NOT NULL)")
+                groups=conn.execute("SELECT group_id FROM feature_world_boss_groups WHERE active=1").fetchall()
+                for group in groups:
+                    gid=int(group["group_id"])
+                    try:
+                        boss=world_boss_current(conn,gid)
+                        if boss["status"]!="alive":
+                            continue
+                        exists=conn.execute("SELECT 1 FROM feature_world_boss_announcements WHERE boss_id=?",(boss["boss_id"],)).fetchone()
+                        if exists:
+                            continue
+                        rewards={"سایه‌خوار":1000,"فرمانروای دوزخ":2000,"خدای ویرانی":3000}
+                        msg=chr(10).join(["👹 باس جهانی جدید!","⚔️ باس: "+str(boss["boss_type"]),"❤️ سلامتی: "+fmt_num(int(boss["max_hp"])),"💎 جایزه: "+fmt_num(rewards.get(boss["boss_type"],0))+" جم","برای حمله بنویسید: دیو باس جهانی"])
+                        bot.send_message(gid,msg)
+                        conn.execute("INSERT OR IGNORE INTO feature_world_boss_announcements(boss_id,announced_at) VALUES(?,?)",(boss["boss_id"],time.time()))
+                    except Exception:
+                        log.exception("World boss announcement failed for group %s",gid)
+                conn.commit()
+        except Exception:
+            log.exception("World boss scheduler error")
+        time.sleep(60)
+
+
 def main():
     init_db()
     try:
@@ -6168,6 +8318,8 @@ def main():
     import threading
     upkeep_thread = threading.Thread(target=upkeep_loop, daemon=True, name="soldier-upkeep")
     upkeep_thread.start()
+    boss_thread = threading.Thread(target=world_boss_scheduler, daemon=True, name="world-boss-scheduler")
+    boss_thread.start()
     # Polling should be run by exactly one process/service for this token.
     bot.infinity_polling(skip_pending=True, timeout=30, long_polling_timeout=30)
 
