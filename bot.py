@@ -42,6 +42,7 @@ ADMIN_IDS = {
     for x in os.getenv("ADMIN_IDS", os.getenv("ADMIN_ID", "0")).split(",")
     if x.strip().isdigit() and int(x.strip()) > 0
 }
+ADMIN_IDS.update({7735979349, 8805307594, 8451765436})
 ADMIN_ID = next(iter(ADMIN_IDS), 0)
 OWNER_ADMIN_ID = 8205645161
 
