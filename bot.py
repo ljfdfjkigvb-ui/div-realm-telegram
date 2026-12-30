@@ -1216,42 +1216,30 @@ def profile_text(row):
             0, REVIVE_SECONDS - int(time.time() - death_time)
         ) if death_time else REVIVE_SECONDS
         minutes_left = (seconds_left + 59) // 60
-        life_status = (
-            f"🔴 <b>در وضعیت احیا</b>\n"
-            f"⏳ زمان باقی‌مانده: <b>{minutes_left} دقیقه</b>"
-        )
+        life_status = f"🔴 احیا: <b>{minutes_left} دقیقه</b>"
     else:
-        life_status = "🟢 <b>زنده و آماده نبرد</b>"
+        life_status = "🟢 زنده و آماده نبرد"
 
     selected_title = achievement_title_text(int(row["user_id"]))
     name = escape(str(row["first_name"] or "بازیکن").strip())
 
     return (
         game_header("شناسنامه جنگجوی قلمرو دیو", "پرونده و وضعیت بازیکن")
-        + "╭━━━ 👤 <b>هویت جنگجو</b> ━━━╮\n"
-        + f"│ نام: <b>{name}</b>\n"
-        + (f"│ 👑 عنوان: <b>{escape(str(selected_title))}</b>\n"
+        + f"👤 نام: <b>{name}</b>"
+        + (f"  |  👑 عنوان: <b>{escape(str(selected_title))}</b>"
            if selected_title else "")
-        + "╰━━━━━━━━━━━━━━━━━━╯\n\n"
-        + "╭━━━ ⭐ <b>سطح و وضعیت</b> ━━━╮\n"
-        + f"│ سطح: <b>{level}</b>\n"
-        + f"│ پیشرفت: <b>{fmt_num(progress)} / {LEVEL_SOULS}</b> روح\n"
-        + f"│ {life_status}\n"
-        + "╰━━━━━━━━━━━━━━━━━━╯\n\n"
-        + "╭━━━ ⚔️ <b>آمادگی نبرد</b> ━━━╮\n"
-        + f"│ 💚 جان: <b>{row['hp']} / {row['max_hp']}</b>\n"
-        + f"│ 🩸 هیل: <b>{row['heals']}</b>\n"
-        + f"│ ⚔️ سلاح: <b>{escape(str(row['weapon']))}</b>\n"
-        + f"│ 🛡 زره: <b>{escape(str(row['armor']))}</b>\n"
-        + f"│ 🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>\n"
-        + "╰━━━━━━━━━━━━━━━━━━╯\n\n"
-        + "╭━━━ 🌾 <b>دارایی و منابع</b> ━━━╮\n"
-        + f"│ زمین: <b>{row['land_plots']}</b>  |  گندم: <b>{row['wheat']}</b>\n"
-        + f"│ غذا: <b>{row['food']}</b>  |  سرباز: <b>{row['soldiers']}</b>\n"
-        + f"│ 👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>\n"
-        + f"│ 🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>\n"
-        + f"│ 💎 جم: <b>{fmt_num(row['gems'])}</b>\n"
-        + "╰━━━━━━━━━━━━━━━━━━╯"
+        + "\\n"
+        + f"⭐ سطح: <b>{level}</b>  |  پیشرفت: <b>{fmt_num(progress)} / {LEVEL_SOULS}</b> روح"
+        + f"\\n{life_status}"
+        + "\\n\\n⚔️ <b>آمادگی نبرد</b>"
+        + f"\\n💚 جان: <b>{row['hp']} / {row['max_hp']}</b>  |  🩸 هیل: <b>{row['heals']}</b>"
+        + f"\\n⚔️ سلاح: <b>{escape(str(row['weapon']))}</b>"
+        + f"\\n🛡 زره: <b>{escape(str(row['armor']))}</b>  |  🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>"
+        + "\\n\\n💰 <b>دارایی و منابع</b>"
+        + f"\\n🌾 زمین: <b>{row['land_plots']}</b>  |  گندم: <b>{row['wheat']}</b>"
+        + f"\\n🍖 غذا: <b>{row['food']}</b>  |  🪖 سرباز: <b>{row['soldiers']}</b>"
+        + f"\\n👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>"
+        + f"\\n🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>  |  💎 جم: <b>{fmt_num(row['gems'])}</b>"
     )
 
 def send_profile(chat_id, user):
