@@ -4038,23 +4038,23 @@ def feature_menu_keyboard(key, guide=False, user_id=None):
 
 
 _FEATURE_ART = {
-    "hunter": "features/hunter.jpg",
-    "dungeon": "features/dungeon.jpg",
-    "relic": "features/relics.jpg",
-    "tournament": "features/tournament.jpg",
-    "castle": "features/castle.jpg",
-    "world": "features/world_map.jpg",
-    "evolution": "features/evolution.jpg",
-    "boss": "features/boss.jpg",
-    "quests": "features/quests.jpg",
-    "achievements": "features/achievements.jpg",
+    "castle": "div_realm_images/01_personal_castle.png",
+    "world": "div_realm_images/02_world_map.png",
+    "evolution": "div_realm_images/03_race_evolution.png",
+    "boss": "div_realm_images/04_world_boss_feature.png",
+    "quests": "div_realm_images/05_daily_and_chain_missions.png",
+    "achievements": "div_realm_images/06_achievements_and_titles.png",
+    "hunter": "div_realm_images/07_demon_hunter.png",
+    "dungeon": "div_realm_images/08_dungeon.png",
+    "relic": "div_realm_images/09_ancient_artifacts.png",
+    "tournament": "div_realm_images/10_championship_tournament.png",
     "animal": "features/animal.jpg",
 }
 
 _BOSS_ART = {
-    "سایه‌خوار": "features/boss_shadow_eater.jpg",
-    "فرمانروای دوزخ": "features/boss_hell_lord.jpg",
-    "خدای ویرانی": "features/boss_god_of_destruction.jpg",
+    "سایه‌خوار": "div_realm_images/11_boss_shadow_eater.png",
+    "فرمانروای دوزخ": "div_realm_images/12_boss_lord_of_hell.png",
+    "خدای ویرانی": "div_realm_images/13_boss_god_of_destruction.png",
 }
 
 _feature_image_context = threading.local()
