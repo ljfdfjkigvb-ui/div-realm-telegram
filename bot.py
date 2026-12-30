@@ -5457,24 +5457,13 @@ def skin_mine_page(chat_id, uid, index=None):
 
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
-    path = ASSET_DIR / relpath
-
-    if path.is_file() and len(caption) <= 900:
-        with path.open("rb") as photo:
-            sent = ui_send_photo(
-                chat_id,
-                photo,
-                caption=caption,
-                reply_markup=keyboard,
-                parse_mode="HTML",
-            )
-    else:
-        sent = ui_send_text(
-            chat_id,
-            caption,
-            reply_markup=keyboard,
-            parse_mode="HTML",
-        )
+    # Legacy game artwork is disabled; preserve all text and buttons.
+    sent = ui_send_text(
+        chat_id,
+        caption,
+        reply_markup=keyboard,
+        parse_mode="HTML",
+    )
 
     if user_id is not None:
         register_ui_owner(chat_id, sent.message_id, user_id)
