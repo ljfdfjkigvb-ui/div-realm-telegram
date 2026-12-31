@@ -4230,6 +4230,44 @@ def text_router(message):
 
     text = message.text.strip()
 
+    if message.chat.type == "private" and text == "دیو آمار":
+        if not is_admin(message.from_user.id):
+            bot.reply_to(message, "⛔ دسترسی این بخش فقط برای مدیران فعال است.")
+            return
+
+        now = time.time()
+        try:
+            with closing(db()) as conn:
+                total = conn.execute(
+                    "SELECT COUNT(*) FROM players"
+                ).fetchone()[0]
+                active_24h = conn.execute(
+                    "SELECT COUNT(*) FROM players WHERE active_at >= ?",
+                    (now - 24 * 3600,)
+                ).fetchone()[0]
+                active_7d = conn.execute(
+                    "SELECT COUNT(*) FROM players WHERE active_at >= ?",
+                    (now - 7 * 86400,)
+                ).fetchone()[0]
+                groups_7d = conn.execute(
+                    """SELECT COUNT(*) FROM feature_world_boss_groups
+                       WHERE active=1 AND last_seen >= ?""",
+                    (now - 7 * 86400,)
+                ).fetchone()[0]
+
+            bot.reply_to(
+                message,
+                "📊 آمار قلمرو دیو\\n\\n"
+                f"👥 کل بازیکنان: {total:,}\\n"
+                f"🟢 فعال در ۲۴ ساعت اخیر: {active_24h:,}\\n"
+                f"🔥 فعال در ۷ روز اخیر: {active_7d:,}\\n"
+                f"🏰 گروه‌های فعال در ۷ روز اخیر: {groups_7d:,}"
+            )
+        except Exception:
+            log.exception("Game statistics panel failed")
+            bot.reply_to(message, "❌ دریافت آمار با خطا مواجه شد.")
+        return
+
     if message.chat.type == "private" and text == "اعمال اصلاح موجودی":
         if message.from_user.id != OWNER_ADMIN_ID:
             bot.reply_to(message, "⛔ این فرمان فقط برای مالک اصلی است.")
