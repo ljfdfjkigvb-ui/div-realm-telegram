@@ -1192,6 +1192,29 @@ def fmt_num(value):
     return formatted.replace(",", "٬").replace(".0", "")
 
 
+def add_souls_and_level(conn, user_id, amount):
+    amount = int(amount)
+    if amount <= 0:
+        return 0
+    row = conn.execute(
+        "SELECT level, level_souls FROM players WHERE user_id=?",
+        (user_id,)
+    ).fetchone()
+    if not row:
+        return 0
+    total = int(row["level_souls"] or 0) + amount
+    gained_levels, remainder = divmod(total, LEVEL_SOULS)
+    conn.execute(
+        """UPDATE players
+           SET souls=COALESCE(souls,0)+?,
+               level=COALESCE(level,1)+?,
+               level_souls=?
+           WHERE user_id=?""",
+        (amount, gained_levels, remainder, user_id)
+    )
+    return gained_levels
+
+
 def game_header(title, subtitle=None):
     text = (
         f"⚜️ <b>{escape(str(title))}</b> ⚜️\n"
@@ -2032,7 +2055,7 @@ def handle_attack(message):
     with closing(db()) as conn:
         conn.execute(
             "UPDATE players SET last_shot=?, shots=shots+1, souls=souls+?, xp=xp+?, level_souls=level_souls+?, ammo=MAX(0, ammo-?) WHERE user_id=?",
-            (now, reward + loot, damage, reward, weapon_stats.get("ammo", 0), attacker.id)
+            (now, reward + loot, damage, reward + loot, weapon_stats.get("ammo", 0), attacker.id)
         )
         conn.execute(
             "UPDATE players SET hp=?, death_time=?, souls=souls-? WHERE user_id=?",
@@ -2338,7 +2361,7 @@ FEATURE_MENU_DATA = {
     "castle": ("دیو قلعه", "🏯 قلعه شخصی", "قلعهٔ خودت را گسترش بده و اتاق بساز.", "بخش‌های قلعه را توسعه بده."),
     "world": ("دیو نقشه جهان", "🗺 نقشهٔ جهان", "مناطق مختلف جهان قلمرو را کشف کن.", "مناطق جهان را بررسی کن و برای سفر آماده شو."),
     "evolution": ("دیو تکامل", "🧬 تکامل نژاد", "مسیر تکامل نژاد خود را دنبال کن.", "مسیرهای تکامل و قدرت‌های احتمالی را بررسی کن."),
-    "boss": ("دیو باس جهانی", "👹 باس جهانی", "هر گروه باس مستقل خودش را دارد.", "آسیب بازیکنان فقط در همان گروه ثبت می‌شود."),
+
     "quests": ("دیو مأموریت", "📜 مأموریت‌های روزانه", "مأموریت‌های روزانه و زنجیره‌ای را انجام بده.", "مأموریت‌ها را تکمیل کن و مراحل زنجیره‌ای را پیش ببر."),
     "achievements": ("دیو دستاورد", "🏆 دستاوردها و عنوان‌ها", "موفقیت‌هایت را ثبت کن و عنوان بگیر.", "دستاوردها را کامل کن و عنوان‌های ویژه به دست بیاور.")
 }
@@ -2348,7 +2371,8 @@ FEATURE_MENU_DATA = {
 
 def world_boss_current(conn, group_id):
     import time
-    now=time.time()
+    now = time.time()
+
     conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_rooms (
         boss_id INTEGER PRIMARY KEY AUTOINCREMENT,
         group_id INTEGER NOT NULL, boss_type TEXT NOT NULL,
@@ -2359,18 +2383,44 @@ def world_boss_current(conn, group_id):
         boss_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
         damage INTEGER NOT NULL DEFAULT 0, attacks INTEGER NOT NULL DEFAULT 0,
         PRIMARY KEY(boss_id,user_id))""")
-    conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_payouts (boss_id INTEGER PRIMARY KEY, paid_at REAL NOT NULL)""")
+    conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_payouts (
+        boss_id INTEGER PRIMARY KEY, paid_at REAL NOT NULL)""")
     conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_room_cooldowns (
-        group_id INTEGER NOT NULL,user_id INTEGER NOT NULL,
-        last_attack REAL NOT NULL DEFAULT 0,PRIMARY KEY(group_id,user_id))""")
-    b=conn.execute("SELECT * FROM feature_world_boss_rooms WHERE group_id=? ORDER BY boss_id DESC LIMIT 1",(group_id,)).fetchone()
-    if not b or now-float(b["started_at"])>=8*3600:
-        if b and b["status"]=="alive":
-            conn.execute("UPDATE feature_world_boss_rooms SET status='expired',ended_at=? WHERE boss_id=?",(now,b["boss_id"]))
-        kind,hp=random.choice([("سایه‌خوار",50000),("فرمانروای دوزخ",100000),("خدای ویرانی",250000)])
-        conn.execute("INSERT INTO feature_world_boss_rooms(group_id,boss_type,hp,max_hp,status,started_at,ended_at) VALUES(?,?,?,?, 'alive',?,0)",(group_id,kind,hp,hp,now))
-    return conn.execute("SELECT * FROM feature_world_boss_rooms WHERE group_id=? ORDER BY boss_id DESC LIMIT 1",(group_id,)).fetchone()
+        group_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        last_attack REAL NOT NULL DEFAULT 0,
+        PRIMARY KEY(group_id,user_id))""")
 
+    # هر باس پس از ۱۲ ساعت منقضی می‌شود؛ باس‌های قبلی با ظهور باس جدید حذف نمی‌شوند.
+    conn.execute(
+        """UPDATE feature_world_boss_rooms
+           SET status='expired', ended_at=?
+           WHERE group_id=? AND status='alive' AND started_at<=?""",
+        (now, group_id, now - 12 * 3600)
+    )
+
+    b = conn.execute(
+        "SELECT * FROM feature_world_boss_rooms WHERE group_id=? ORDER BY boss_id DESC LIMIT 1",
+        (group_id,)
+    ).fetchone()
+
+    # هر ۸ ساعت یک باس تازه؛ باس قبلی تا مهلت ۱۲ ساعته‌اش باقی می‌ماند.
+    if not b or now - float(b["started_at"]) >= 8 * 3600:
+        kind, hp = random.choice([
+            ("سایه‌خوار", 50000),
+            ("فرمانروای دوزخ", 100000),
+            ("خدای ویرانی", 250000)
+        ])
+        conn.execute(
+            """INSERT INTO feature_world_boss_rooms
+               (group_id,boss_type,hp,max_hp,status,started_at,ended_at)
+               VALUES(?,?,?,?, 'alive',?,0)""",
+            (group_id, kind, hp, hp, now)
+        )
+
+    return conn.execute(
+        "SELECT * FROM feature_world_boss_rooms WHERE group_id=? ORDER BY boss_id DESC LIMIT 1",
+        (group_id,)
+    ).fetchone()
 
 def world_boss_panel_text(group_id,show_rank=False):
     if group_id is None:
@@ -2437,13 +2487,22 @@ def world_boss_panel_text(group_id,show_rank=False):
 
     return "\n".join(lines)
 
-def world_boss_attack(user,group_id):
+def world_boss_attack(user, group_id, boss_id=None):
     if group_id is None: return False,"⚠️ فقط در گروه."
     my_reward=0
     reward_notice=[]
     with closing(db()) as conn:
         conn.execute("BEGIN IMMEDIATE")
-        b=world_boss_current(conn,group_id)
+        if boss_id is None:
+            b = world_boss_current(conn, group_id)
+        else:
+            b = conn.execute(
+                "SELECT * FROM feature_world_boss_rooms WHERE boss_id=? AND group_id=?",
+                (boss_id, group_id)
+            ).fetchone()
+        if not b:
+            conn.rollback()
+            return False, "💀 پیام مربوط به باس معتبر نیست."
         now=time.time()
         if b["status"]!="alive" or int(b["hp"])<=0:
             conn.rollback(); return False,"💀 باس این گروه فعال نیست."
@@ -4175,28 +4234,6 @@ def feature_menu_callback(call):
         )
         return
 
-    if action == "attack" and key == "boss":
-        ok, result = world_boss_attack(call.from_user,call.message.chat.id)
-        panel = world_boss_panel_text(call.message.chat.id)
-        send_feature_card(
-            call.message.chat.id,
-            result + "\n\n" + panel,
-            reply_markup=feature_menu_keyboard("boss"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(call.id, "حمله ثبت شد." if ok else result[:180], show_alert=not ok)
-        return
-
-    if action == "rank" and key == "boss":
-        send_feature_card(
-            call.message.chat.id,
-            world_boss_panel_text(call.message.chat.id,show_rank=True),
-            reply_markup=feature_menu_keyboard("boss"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(call.id)
-        return
-
     if action == "attack" and key == "hunter":
         ok, result = hunter_attack(call.from_user)
         panel = hunter_panel_text()
@@ -4417,6 +4454,9 @@ def text_router(message):
 
     if message.chat.type == "private" and not channel_member(message.from_user.id):
         send_join_gate(message.chat.id); return
+
+    if text == "دیو باس جهانی":
+        return
 
     feature_key = next(
         (key for key, item in FEATURE_MENU_DATA.items() if item[0] == text),
@@ -4912,8 +4952,11 @@ def text_router(message):
                     return
                 souls = amount * 1000
                 conn.execute(
-                    "UPDATE players SET gems=gems-?, souls=souls+? WHERE user_id=?",
-                    (amount, souls, message.from_user.id)
+                    "UPDATE players SET gems=gems-? WHERE user_id=?",
+                    (amount, message.from_user.id)
+                )
+                gained_levels = add_souls_and_level(
+                    conn, message.from_user.id, souls
                 )
                 conn.execute(
                     "DELETE FROM user_states WHERE user_id=?",
@@ -5062,9 +5105,8 @@ def text_router(message):
                 bot.reply_to(message, "انتقال انجام نشد؛ موجودی را دوباره بررسی کن.")
                 return
 
-            conn.execute(
-                "UPDATE players SET souls=souls+? WHERE user_id=?",
-                (amount, recipient_id)
+            gained_levels = add_souls_and_level(
+                conn, recipient_id, amount
             )
             conn.commit()
 
@@ -5082,6 +5124,39 @@ def text_router(message):
         except Exception:
             log.exception("Could not notify soul transfer recipient")
         return
+
+    if text == "دیو دیو" and message.chat.type in ("group", "supergroup") and message.reply_to_message:
+        boss_row = None
+        try:
+            with closing(db()) as conn:
+                conn.execute("""CREATE TABLE IF NOT EXISTS feature_world_boss_announcements (
+                    boss_id INTEGER PRIMARY KEY, announced_at REAL NOT NULL, message_id INTEGER DEFAULT 0)""")
+                cols = {r[1] for r in conn.execute("PRAGMA table_info(feature_world_boss_announcements)").fetchall()}
+                if "message_id" not in cols:
+                    conn.execute("ALTER TABLE feature_world_boss_announcements ADD COLUMN message_id INTEGER DEFAULT 0")
+                boss_row = conn.execute(
+                    """SELECT a.boss_id FROM feature_world_boss_announcements a
+                       JOIN feature_world_boss_rooms b ON b.boss_id=a.boss_id
+                       WHERE b.group_id=? AND a.message_id=?""",
+                    (message.chat.id, message.reply_to_message.message_id)
+                ).fetchone()
+                conn.commit()
+        except Exception:
+            log.exception("Could not identify replied world boss message")
+
+        if boss_row:
+            ok, result = world_boss_attack(message.from_user, message.chat.id, int(boss_row["boss_id"]))
+            if ok:
+                flavor = random.choice([
+                    "🌲 زمین زیر پای هیولا لرزید.",
+                    "🌑 ضربه‌ات تاریکی اطراف باس را شکافت.",
+                    "⚡ فریاد باس در سراسر میدان نبرد پیچید.",
+                    "🔥 زخم تازه‌ای بر پیکر هیولای باستانی نشست."
+                ])
+                bot.send_message(message.chat.id, flavor + "\n\n" + result, parse_mode="HTML")
+            else:
+                bot.reply_to(message, result, parse_mode="HTML")
+            return
 
     if text in ("دیو دیو", "دیو شلیک"):
         handle_attack(message)
@@ -5197,15 +5272,15 @@ def text_router(message):
 
 
 SECTION_INFO = {
-    "shop": ("shop.jpg", "⚔️ <b>بازار اسلحه و مهمات</b>\nبرای دیدن تصویر و مشخصات هر سلاح روی نامش بزن."),
-    "inventory": ("warehouse.jpg", "🎒 <b>انبار جنگجو</b>\nتجهیزات، مهمات، غذا و منابع تو."),
-    "vault": ("treasury.jpg", "🏛️ <b>دیو خزانه</b>"),
-    "farm": ("farm.jpg", "🌾 <b>زمین کشاورزی</b>\nگندم ۶ساعته، سبزیجات ۱۲ساعته و ذرت ۱۸ساعته."),
-    "clan": ("castle.jpg", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
-    "war": ("battle.jpg", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
+    "shop": ("", "⚔️ <b>بازار اسلحه و مهمات</b>\nبرای دیدن تصویر و مشخصات هر سلاح روی نامش بزن."),
+    "inventory": ("", "🎒 <b>انبار جنگجو</b>\nتجهیزات، مهمات، غذا و منابع تو."),
+    "vault": ("", "🏛️ <b>دیو خزانه</b>"),
+    "farm": ("", "🌾 <b>زمین کشاورزی</b>\nگندم ۶ساعته، سبزیجات ۱۲ساعته و ذرت ۱۸ساعته."),
+    "clan": ("", "🏰 <b>تالار قبیله</b>\nقبیله بساز و بازیکنان را دعوت کن."),
+    "war": ("", "⚔️ <b>میدان نبرد</b>\nدر نبرد گروهی، سلاح و سربازهایت دمیج وارد می‌کنند."),
     "soldiers": ("soldiers/demon_lord.jpg", "🪖 <b>پادگان سربازها</b>\nسربازهای عادی با روح و سرباز افسانه‌ای با جم خریداری می‌شود."),
-    "health": ("battle.jpg", "💚 <b>ارتقای سلامتی</b>\nحداکثر جانت را مرحله‌به‌مرحله تا ۵۰۰ افزایش بده."),
-    "armor": ("warehouse.jpg", "🛡 <b>بازار زره‌ها</b>\nزره مناسب انتخاب کن تا آسیب حمله دشمن کاهش پیدا کند."),
+    "health": ("", "💚 <b>ارتقای سلامتی</b>\nحداکثر جانت را مرحله‌به‌مرحله تا ۵۰۰ افزایش بده."),
+    "armor": ("", "🛡 <b>بازار زره‌ها</b>\nزره مناسب انتخاب کن تا آسیب حمله دشمن کاهش پیدا کند."),
 }
 
 
@@ -8391,36 +8466,58 @@ def hunt_loop():
 def set_hunt_group_command(message): set_hunt_group(message)
 
 
+
 @bot.message_handler(commands=["confirmreceipt"])
 def confirm_receipt_command(message):
-    if not is_admin(message.from_user.id): return
-    parts=message.text.split()
-    if len(parts)!=3 or not parts[1].isdigit() or not parts[2].isdigit():
-        bot.reply_to(message,"فرمت: <code>/confirmreceipt شماره_رسید مبلغ_واقعی_تومان</code>"); return
-    rid,amount=int(parts[1]),int(parts[2])
-    if amount<=0: bot.reply_to(message,"مبلغ باید بیشتر از صفر باشد."); return
-    gems=(amount*GEM_PACKAGE)//GEM_PRICE_TOMAN
-    if gems<=0: bot.reply_to(message,"این مبلغ برای دریافت حتی یک جم کافی نیست."); return
+    if not is_admin(message.from_user.id):
+        return
+    parts = message.text.split()
+    if len(parts) != 3 or not parts[1].isdigit() or not parts[2].isdigit():
+        bot.reply_to(message, "فرمت: <code>/confirmreceipt شماره_رسید مبلغ_واقعی_تومان</code>")
+        return
+    rid, amount = int(parts[1]), int(parts[2])
+    if amount <= 0:
+        bot.reply_to(message, "مبلغ باید بیشتر از صفر باشد.")
+        return
+    gems = (amount * GEM_PACKAGE) // GEM_PRICE_TOMAN
+    if gems <= 0:
+        bot.reply_to(message, "این مبلغ برای دریافت حتی یک جم کافی نیست.")
+        return
     with closing(db()) as conn:
-        rec=conn.execute("SELECT * FROM receipts WHERE id=? AND status='awaiting_admin_amount'",(rid,)).fetchone()
-        if not rec: bot.reply_to(message,"رسید پیدا نشد یا قبلاً بررسی شده است."); return
-        conn.execute("UPDATE players SET gems=gems+? WHERE user_id=?",(gems,rec["user_id"]))
-        conn.execute("UPDATE receipts SET gems=?,amount=?,status='approved',reviewed_at=? WHERE id=?",(gems,amount,time.time(),rid)); conn.commit()
-    bot.reply_to(message,f"✅ رسید #{rid} تأیید شد؛ {gems:,} جم واریز شد.")
-    try: bot.send_message(rec["user_id"],f"🎉 پرداختت تأیید شد! مبلغ تأییدشده: {amount:,} تومان | جم واریزی: {gems:,}")
-    except ApiTelegramException: pass
-
-
+        rec = conn.execute(
+            "SELECT * FROM receipts WHERE id=? AND status='awaiting_admin_amount'",
+            (rid,)
+        ).fetchone()
+        if not rec:
+            bot.reply_to(message, "رسید پیدا نشد یا قبلاً بررسی شده است.")
+            return
+        conn.execute(
+            "UPDATE players SET gems=gems+? WHERE user_id=?",
+            (gems, rec["user_id"])
+        )
+        conn.execute(
+            "UPDATE receipts SET gems=?,amount=?,status='approved',reviewed_at=? WHERE id=?",
+            (gems, amount, time.time(), rid)
+        )
+        conn.commit()
+    bot.reply_to(message, f"✅ رسید #{rid} تأیید شد؛ {gems:,} جم واریز شد.")
+    try:
+        bot.send_message(
+            rec["user_id"],
+            f"🎉 پرداختت تأیید شد! مبلغ تأییدشده: {amount:,} تومان | جم واریزی: {gems:,}"
+        )
+    except ApiTelegramException:
+        pass
 
 
 @bot.my_chat_member_handler()
 def track_world_boss_group(update):
-    chat=update.chat
-    if chat.type not in ("group","supergroup"):
+    chat = update.chat
+    if chat.type not in ("group", "supergroup"):
         return
-    status=update.new_chat_member.status
-    active=1 if status in ("member","administrator") else 0
-    now=time.time()
+    status = update.new_chat_member.status
+    active = 1 if status in ("member", "administrator") else 0
+    now = time.time()
     with closing(db()) as conn:
         conn.execute(
             """INSERT INTO feature_world_boss_groups
@@ -8430,7 +8527,7 @@ def track_world_boss_group(update):
             group_title=excluded.group_title,
             active=excluded.active,
             last_seen=excluded.last_seen""",
-            (chat.id,chat.title or "",active,now,now)
+            (chat.id, chat.title or "", active, now, now)
         )
         conn.commit()
 
@@ -8438,29 +8535,118 @@ def track_world_boss_group(update):
 
 def world_boss_scheduler():
     import time
+
+    rewards = {
+        "سایه‌خوار": 1000,
+        "فرمانروای دوزخ": 2000,
+        "خدای ویرانی": 3000,
+    }
+
+    stories = [
+        "🌲 در ژرفای جنگل سبز و سیاه، زمین شکافت و موجودی هولناک از دل تاریکی برخاست.",
+        "🌫 مه سیاه سراسر قلمرو را پوشاند؛ صدای قدم‌های یک هیولای باستانی نزدیک‌تر شد.",
+        "⚡ آسمان تیره شد و شکافی عظیم گشوده شد؛ موجودی باستانی وارد میدان شد.",
+    ]
+
     while True:
         try:
             with closing(db()) as conn:
-                conn.execute("CREATE TABLE IF NOT EXISTS feature_world_boss_announcements (boss_id INTEGER PRIMARY KEY, announced_at REAL NOT NULL)")
-                groups=conn.execute("SELECT group_id FROM feature_world_boss_groups WHERE active=1").fetchall()
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS feature_world_boss_announcements (
+                        boss_id INTEGER PRIMARY KEY,
+                        announced_at REAL NOT NULL,
+                        message_id INTEGER DEFAULT 0
+                    )
+                """)
+
+                cols = {
+                    r[1] for r in conn.execute(
+                        "PRAGMA table_info(feature_world_boss_announcements)"
+                    ).fetchall()
+                }
+                if "message_id" not in cols:
+                    conn.execute(
+                        "ALTER TABLE feature_world_boss_announcements "
+                        "ADD COLUMN message_id INTEGER DEFAULT 0"
+                    )
+
+                groups = conn.execute(
+                    "SELECT group_id FROM feature_world_boss_groups WHERE active=1"
+                ).fetchall()
+
                 for group in groups:
-                    gid=int(group["group_id"])
+                    gid = int(group["group_id"])
+
                     try:
-                        boss=world_boss_current(conn,gid)
-                        if boss["status"]!="alive":
-                            continue
-                        exists=conn.execute("SELECT 1 FROM feature_world_boss_announcements WHERE boss_id=?",(boss["boss_id"],)).fetchone()
-                        if exists:
-                            continue
-                        rewards={"سایه‌خوار":1000,"فرمانروای دوزخ":2000,"خدای ویرانی":3000}
-                        msg=chr(10).join(["👹 باس جهانی جدید!","⚔️ باس: "+str(boss["boss_type"]),"❤️ سلامتی: "+fmt_num(int(boss["max_hp"])),"💎 جایزه: "+fmt_num(rewards.get(boss["boss_type"],0))+" جم","برای حمله بنویسید: دیو باس جهانی"])
-                        bot.send_message(gid,msg)
-                        conn.execute("INSERT OR IGNORE INTO feature_world_boss_announcements(boss_id,announced_at) VALUES(?,?)",(boss["boss_id"],time.time()))
+                        # این تابع باس جدید را در چرخهٔ ۸ ساعته می‌سازد.
+                        world_boss_current(conn, gid)
+                        conn.commit()
+
+                        # همهٔ باس‌های زنده را می‌گیریم، نه فقط جدیدترین باس.
+                        alive_bosses = conn.execute(
+                            """SELECT * FROM feature_world_boss_rooms
+                               WHERE group_id=? AND status='alive'
+                               ORDER BY boss_id ASC""",
+                            (gid,)
+                        ).fetchall()
+
+                        for boss in alive_bosses:
+                            exists = conn.execute(
+                                """SELECT 1 FROM feature_world_boss_announcements
+                                   WHERE boss_id=?""",
+                                (boss["boss_id"],)
+                            ).fetchone()
+
+                            if exists:
+                                continue
+
+                            boss_name = str(boss["boss_type"])
+                            relpath = _BOSS_ART.get(boss_name)
+                            image_path = ASSET_DIR / relpath if relpath else None
+
+                            caption = "\n\n".join([
+                                random.choice(stories),
+                                "👹 <b>" + escape(boss_name) + "</b>",
+                                "❤️ سلامتی: <b>" +
+                                fmt_num(int(boss["max_hp"])) + "</b>",
+                                "💎 جایزهٔ کل: <b>" +
+                                fmt_num(rewards.get(boss_name, 0)) + " جم</b>",
+                                "⚔️ برای حمله، به همین پیام ریپلای کن و بنویس: <b>دیو دیو</b>",
+                                "⏳ مهلت حمله: ۱۲ ساعت",
+                            ])
+
+                            if not image_path or not image_path.is_file():
+                                log.error(
+                                    "World boss image missing: %s",
+                                    image_path
+                                )
+                                continue
+
+                            with image_path.open("rb") as photo:
+                                sent = bot.send_photo(
+                                    gid,
+                                    photo,
+                                    caption=caption,
+                                    parse_mode="HTML"
+                                )
+
+                            conn.execute(
+                                """INSERT OR IGNORE INTO
+                                   feature_world_boss_announcements
+                                   (boss_id, announced_at, message_id)
+                                   VALUES(?,?,?)""",
+                                (boss["boss_id"], time.time(), sent.message_id)
+                            )
+                            conn.commit()
+
                     except Exception:
-                        log.exception("World boss announcement failed for group %s",gid)
-                conn.commit()
+                        log.exception(
+                            "World boss processing failed for group %s", gid
+                        )
+
         except Exception:
             log.exception("World boss scheduler error")
+
         time.sleep(60)
 
 
