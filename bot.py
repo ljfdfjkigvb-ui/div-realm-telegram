@@ -1251,18 +1251,18 @@ def profile_text(row):
         + f"👤 نام: <b>{name}</b>"
         + (f"  |  👑 عنوان: <b>{escape(str(selected_title))}</b>"
            if selected_title else "")
-        + "\\n"
+        + "\n"
         + f"⭐ سطح: <b>{level}</b>  |  پیشرفت: <b>{fmt_num(progress)} / {LEVEL_SOULS}</b> روح"
-        + f"\\n{life_status}"
-        + "\\n\\n⚔️ <b>آمادگی نبرد</b>"
-        + f"\\n💚 جان: <b>{row['hp']} / {row['max_hp']}</b>  |  🩸 هیل: <b>{row['heals']}</b>"
-        + f"\\n⚔️ سلاح: <b>{escape(str(row['weapon']))}</b>"
-        + f"\\n🛡 زره: <b>{escape(str(row['armor']))}</b>  |  🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>"
-        + "\\n\\n💰 <b>دارایی و منابع</b>"
-        + f"\\n🌾 زمین: <b>{row['land_plots']}</b>  |  گندم: <b>{row['wheat']}</b>"
-        + f"\\n🍖 غذا: <b>{row['food']}</b>  |  🪖 سرباز: <b>{row['soldiers']}</b>"
-        + f"\\n👻 روح کیف پول: <b>{fmt_num(row['souls'])}</b>"
-        + f"\\n🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>  |  💎 جم: <b>{fmt_num(row['gems'])}</b>"
+        + f"\n{life_status}"
+        + "\n\n⚔️ <b>آمادگی نبرد</b>"
+        + f"\n💚 جان: <b>{row['hp']} / {row['max_hp']}</b>  |  🩸 هیل: <b>{row['heals']}</b>"
+        + f"\n⚔️ سلاح: <b>{escape(str(row['weapon']))}</b>"
+        + f"\n🛡 زره: <b>{escape(str(row['armor']))}</b>  |  🎯 مهمات: <b>{fmt_num(row['ammo'])}</b>"
+        + "\n\n💰 <b>دارایی و منابع</b>"
+        + f"\n🌾 زمین: <b>{row['land_plots']}</b>  |  گندم: <b>{row['wheat']}</b>"
+        + f"\n🍖 غذا: <b>{row['food']}</b>  |  🪖 سرباز: <b>{row['soldiers']}</b>"
+        + f"\n👻 روح کیف پول: <b>{fmt_num(int(float(row['souls'] or 0)))}</b>"
+        + f"\n🏦 روح خزانه: <b>{fmt_num(row['vault'])}</b>  |  💎 جم: <b>{fmt_num(row['gems'])}</b>"
     )
 
 def send_profile(chat_id, user):
@@ -2049,7 +2049,7 @@ def handle_attack(message):
     armor_percent = armor_reduction(armor_name)
     damage = max(1, round(raw_damage * (100 - armor_percent) / 100))
     reward = damage * SOULS_PER_DAMAGE
-    loot = min(max(0, int(t["souls"])), max(0, damage * 15 * max(0, int(t["souls"])) // 10000))
+    loot = min(max(0, int(t["souls"])), max(0, damage * 5 * max(0, int(t["souls"])) // 10000))
     new_hp = max(0, int(t["hp"]) - damage)
     death_time = now if new_hp <= 0 else 0
     with closing(db()) as conn:
