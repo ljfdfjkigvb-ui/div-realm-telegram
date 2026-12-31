@@ -2417,13 +2417,21 @@ def world_boss_current(conn, group_id):
         (group_id,)
     ).fetchone()
 
-def world_boss_panel_text(group_id,show_rank=False):
+def world_boss_panel_text(group_id,show_rank=True,boss_id=None):
     if group_id is None:
         return "⚠️ باس جهانی فقط در گروه قابل مشاهده است."
 
     with closing(db()) as conn:
-        b = world_boss_current(conn, group_id)
-        conn.commit()
+        if boss_id is None:
+            b = world_boss_current(conn, group_id)
+            conn.commit()
+        else:
+            b = conn.execute(
+                "SELECT * FROM feature_world_boss_rooms WHERE boss_id=? AND group_id=?",
+                (boss_id, group_id)
+            ).fetchone()
+            if not b:
+                return "⚠️ اطلاعات این باس پیدا نشد."
 
         rows = conn.execute(
             """SELECT d.user_id,d.damage,p.first_name,p.username
@@ -2438,6 +2446,7 @@ def world_boss_panel_text(group_id,show_rank=False):
     total = int(b["max_hp"])
     filled = max(0, min(10, round(10 * hp / max(1, total))))
     bar = "🟥" * filled + "⬛" * (10 - filled)
+    percent = round(100 * hp / max(1, total))
 
     lines = [
         game_header("نبرد باس جهانی", "نبرد اختصاصی این گروه"),
@@ -2445,6 +2454,7 @@ def world_boss_panel_text(group_id,show_rank=False):
         "",
         "❤️ <b>قدرت و سلامتی باس</b>",
         f"<b>{fmt_num(hp)}</b> از <b>{fmt_num(total)}</b>",
+        f"📊 سلامتی باقی‌مانده: <b>{percent}٪</b>",
         bar,
         ""
     ]
@@ -2525,7 +2535,7 @@ def world_boss_attack(user, group_id, boss_id=None):
         for t in conn.execute("SELECT soldier_type FROM soldier_units WHERE user_id=?",(user.id,)).fetchall():
             spec=SOLDIER_TYPES.get(t["soldier_type"],SOLDIER_TYPES["infantry"])
             sd+=random.randint(*spec["damage"])
-        damage=min(max(1,wd+sd),int(b["hp"]))
+        damage=min(20000,max(1,wd+sd),int(b["hp"]))
         remain=int(b["hp"])-damage
         status="defeated" if remain==0 else "alive"
         conn.execute("UPDATE feature_world_boss_rooms SET hp=?,status=?,ended_at=? WHERE boss_id=?",(remain,status,now if remain==0 else 0,b["boss_id"]))
@@ -2534,7 +2544,7 @@ def world_boss_attack(user, group_id, boss_id=None):
         conn.execute("""INSERT INTO feature_world_boss_room_cooldowns(group_id,user_id,last_attack) VALUES(?,?,?)
             ON CONFLICT(group_id,user_id) DO UPDATE SET last_attack=excluded.last_attack""",(group_id,user.id,now))
         if remain==0:
-            pools={"سایه‌خوار":1000,"فرمانروای دوزخ":2000,"خدای ویرانی":3000}
+            pools={"سایه‌خوار":1000,"فرمانروای دوزخ":1500,"خدای ویرانی":2500}
             marker=conn.execute(
                 "INSERT OR IGNORE INTO feature_world_boss_payouts(boss_id,paid_at) VALUES(?,?)",
                 (b["boss_id"],now)
@@ -5066,6 +5076,32 @@ def text_router(message):
         if boss_row:
             ok, result = world_boss_attack(message.from_user, message.chat.id, int(boss_row["boss_id"]))
             if ok:
+                try:
+                    boss_id = int(boss_row["boss_id"])
+                    caption = world_boss_panel_text(
+                        message.chat.id, show_rank=True, boss_id=boss_id
+                    )
+                    try:
+                        bot.edit_message_caption(
+                            chat_id=message.chat.id,
+                            message_id=message.reply_to_message.message_id,
+                            caption=caption,
+                            parse_mode="HTML"
+                        )
+                    except Exception:
+                        log.exception("Could not update world boss caption with ranking; retrying without ranking")
+                        caption = world_boss_panel_text(
+                            message.chat.id, show_rank=False, boss_id=boss_id
+                        )
+                        bot.edit_message_caption(
+                            chat_id=message.chat.id,
+                            message_id=message.reply_to_message.message_id,
+                            caption=caption,
+                            parse_mode="HTML"
+                        )
+                except Exception:
+                    log.exception("Could not refresh world boss announcement after attack")
+
                 flavor = random.choice([
                     "🌲 زمین زیر پای هیولا لرزید.",
                     "🌑 ضربه‌ات تاریکی اطراف باس را شکافت.",
@@ -8457,8 +8493,8 @@ def world_boss_scheduler():
 
     rewards = {
         "سایه‌خوار": 1000,
-        "فرمانروای دوزخ": 2000,
-        "خدای ویرانی": 3000,
+        "فرمانروای دوزخ": 1500,
+        "خدای ویرانی": 2500,
     }
 
     stories = [
@@ -8528,6 +8564,10 @@ def world_boss_scheduler():
                                 "👹 <b>" + escape(boss_name) + "</b>",
                                 "❤️ سلامتی: <b>" +
                                 fmt_num(int(boss["max_hp"])) + "</b>",
+                                "📊 پیشرفت سلامتی: <b>۱۰۰٪</b>",
+                                "🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥",
+                                "⚔️ درجه سختی: <b>" +
+                                ("آسان" if boss_name == "سایه‌خوار" else "سخت" if boss_name == "فرمانروای دوزخ" else "افسانه‌ای") + "</b>",
                                 "💎 جایزهٔ کل: <b>" +
                                 fmt_num(rewards.get(boss_name, 0)) + " جم</b>",
                                 "⚔️ برای حمله، به همین پیام ریپلای کن و بنویس: <b>دیو دیو</b>",
