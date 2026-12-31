@@ -1252,7 +1252,7 @@ def profile_text(row):
         + (f"  |  👑 عنوان: <b>{escape(str(selected_title))}</b>"
            if selected_title else "")
         + "\n"
-        + f"⭐ سطح: <b>{level}</b>  |  پیشرفت: <b>{fmt_num(progress)} / {LEVEL_SOULS}</b> روح"
+        + f"⭐ سطح: <b>{fmt_num(level)}</b>  |  پیشرفت: <b>{fmt_num(progress)} / {LEVEL_SOULS}</b> روح"
         + f"\n{life_status}"
         + "\n\n⚔️ <b>آمادگی نبرد</b>"
         + f"\n💚 جان: <b>{row['hp']} / {row['max_hp']}</b>  |  🩸 هیل: <b>{row['heals']}</b>"
@@ -2355,12 +2355,7 @@ def show_admin_gem_bank(chat_id, user_id):
 
 FEATURE_MENU_DATA = {
     "hunter": ("دیو شکارچی", "🎯 شکارچی جایزه‌بگیر", "هدف‌های روزانه را دنبال کن.", "هدف روزانه را بررسی کن و برای تکمیل آن آماده شو."),
-    "dungeon": ("دیو سیاهچال", "🏰 سیاه‌چال گروهی", "با گروه ۲ تا ۵ نفره وارد سیاه‌چال شو.", "تیم تشکیل بده و برای نبرد با موج دشمنان و باس آماده شو."),
-    "relic": ("دیو آثار باستانی", "🏺 آثار باستانی", "آثار کمیاب را جمع‌آوری کن.", "کلکسیون آثار خود را بررسی و کامل کن."),
     "tournament": ("دیو تورنمنت", "⚔️ تورنمنت هفتگی PvP", "در رقابت هفتگی با بازیکنان دیگر مبارزه کن.", "برای رتبه‌های برتر رقابت کن."),
-    "castle": ("دیو قلعه", "🏯 قلعه شخصی", "قلعهٔ خودت را گسترش بده و اتاق بساز.", "بخش‌های قلعه را توسعه بده."),
-    "world": ("دیو نقشه جهان", "🗺 نقشهٔ جهان", "مناطق مختلف جهان قلمرو را کشف کن.", "مناطق جهان را بررسی کن و برای سفر آماده شو."),
-    "evolution": ("دیو تکامل", "🧬 تکامل نژاد", "مسیر تکامل نژاد خود را دنبال کن.", "مسیرهای تکامل و قدرت‌های احتمالی را بررسی کن."),
 
     "quests": ("دیو مأموریت", "📜 مأموریت‌های روزانه", "مأموریت‌های روزانه و زنجیره‌ای را انجام بده.", "مأموریت‌ها را تکمیل کن و مراحل زنجیره‌ای را پیش ببر."),
     "achievements": ("دیو دستاورد", "🏆 دستاوردها و عنوان‌ها", "موفقیت‌هایت را ثبت کن و عنوان بگیر.", "دستاوردها را کامل کن و عنوان‌های ویژه به دست بیاور.")
@@ -3986,23 +3981,6 @@ def feature_menu_keyboard(key, guide=False, user_id=None):
             callback_data="feature:rank:tournament"
         ))
 
-    if key == "dungeon" and not guide:
-        kb.add(types.InlineKeyboardButton(
-            "🏰 ساخت سیاه‌چال", callback_data="feature:create:dungeon"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "👥 پیوستن به سیاه‌چال", callback_data="feature:join:dungeon"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "⚔️ شروع نبرد", callback_data="feature:start:dungeon"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "🗡 حمله به دشمن", callback_data="feature:attack:dungeon"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "🏆 رتبه‌بندی آسیب", callback_data="feature:rank:dungeon"
-        ))
-
     if key == "hunter" and not guide:
         kb.add(types.InlineKeyboardButton(
             "⚔️ حمله به هیولای امروز", callback_data="feature:attack:hunter"
@@ -4011,44 +3989,12 @@ def feature_menu_keyboard(key, guide=False, user_id=None):
             "🏆 رتبه‌بندی شکار", callback_data="feature:rank:hunter"
         ))
 
-    if key == "relic" and not guide:
-        kb.add(types.InlineKeyboardButton(
-            "🔎 کشف اثر باستانی", callback_data="feature:discover:relic"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "📚 کلکسیون من", callback_data="feature:collection:relic"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "⬆️ ارتقای یک اثر", callback_data="feature:upgrade:relic"
-        ))
-
     if key == "boss" and not guide:
         kb.add(types.InlineKeyboardButton(
             "⚔️ حمله به باس جهانی", callback_data="feature:attack:boss"
         ))
         kb.add(types.InlineKeyboardButton(
             "🏆 رتبه‌بندی آسیب", callback_data="feature:rank:boss"
-        ))
-
-    if key == "castle" and not guide:
-        kb.add(types.InlineKeyboardButton(
-            "🏗 ساخت قلعه", callback_data="feature:create:castle"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "🏯 وضعیت قلعه و اتاق‌ها", callback_data="feature:status:castle"
-        ))
-
-    if key == "world" and not guide:
-        kb.add(types.InlineKeyboardButton(
-            "🔎 کشف منطقهٔ بعدی", callback_data="feature:discover:world"
-        ))
-        kb.add(types.InlineKeyboardButton(
-            "🗺 نمایش نقشه و وضعیت", callback_data="feature:status:world"
-        ))
-
-    if key == "evolution" and not guide:
-        kb.add(types.InlineKeyboardButton(
-            "🧬 وضعیت تکامل من", callback_data="feature:status:evolution"
         ))
 
     if key == "achievements" and not guide:
@@ -4085,15 +4031,10 @@ def feature_menu_keyboard(key, guide=False, user_id=None):
 
 
 _FEATURE_ART = {
-    "castle": "div_realm_images/01_personal_castle.png",
-    "world": "div_realm_images/02_world_map.png",
-    "evolution": "div_realm_images/03_race_evolution.png",
     "boss": "div_realm_images/04_world_boss_feature.png",
     "quests": "div_realm_images/05_daily_and_chain_missions.png",
     "achievements": "div_realm_images/06_achievements_and_titles.png",
     "hunter": "div_realm_images/07_demon_hunter.png",
-    "dungeon": "div_realm_images/08_dungeon.png",
-    "relic": "div_realm_images/09_ancient_artifacts.png",
     "tournament": "div_realm_images/10_championship_tournament.png",
     "animal": "features/animal.jpg",
 }
@@ -4143,13 +4084,6 @@ def feature_menu_callback(call):
         bot.answer_callback_query(call.id, "درخواست معتبر نیست.")
         return
 
-    if key == "dungeon" and call.message.chat.type == "private":
-        bot.answer_callback_query(
-            call.id, "⚠️ سیاه‌چال گروهی فقط در گروه فعال است.",
-            show_alert=True
-        )
-        return
-
     if key == "boss" and call.message.chat.type == "private":
         bot.answer_callback_query(
             call.id,
@@ -4174,57 +4108,6 @@ def feature_menu_callback(call):
             call.message.chat.id,
             content,
             reply_markup=feature_menu_keyboard("tournament"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(
-            call.id,
-            "انجام شد." if ok else result[:180],
-            show_alert=not ok
-        )
-        return
-
-    if key == "dungeon" and action in ("create", "join", "start", "attack", "rank"):
-        if action == "create":
-            ok, result = dungeon_create(call.from_user, call.message.chat.id)
-        elif action == "join":
-            ok, result = dungeon_join(call.from_user, call.message.chat.id)
-        elif action == "start":
-            ok, result = dungeon_start(call.from_user, call.message.chat.id)
-        elif action == "attack":
-            ok, result = dungeon_attack(call.from_user, call.message.chat.id)
-        else:
-            ok, result = True, ""
-
-        panel = dungeon_panel_text(
-            call.message.chat.id, show_rank=(action == "rank")
-        )
-        content = (result + "\n\n" if result else "") + panel
-        send_feature_card(
-            call.message.chat.id,
-            content,
-            reply_markup=feature_menu_keyboard("dungeon"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(
-            call.id, "انجام شد." if ok else result[:180],
-            show_alert=not ok
-        )
-        return
-
-    if key == "relic" and action in ("discover", "collection", "upgrade"):
-        if action == "discover":
-            ok, result = relic_discover(call.from_user)
-        elif action == "upgrade":
-            ok, result = relic_upgrade(call.from_user)
-        else:
-            ok, result = True, ""
-
-        panel = relic_panel_text(call.from_user.id)
-        content = (result + "\n\n" if result else "") + panel
-        send_feature_card(
-            call.message.chat.id,
-            content,
-            reply_markup=feature_menu_keyboard("relic"),
             parse_mode="HTML"
         )
         bot.answer_callback_query(
@@ -4295,54 +4178,6 @@ def feature_menu_callback(call):
         bot.answer_callback_query(call.id, "مأموریت‌ها نمایش داده شدند.")
         return
 
-    if key == "evolution" and action == "status":
-        send_feature_card(
-            call.message.chat.id,
-            evolution_panel_text(call.from_user.id),
-            reply_markup=feature_menu_keyboard("evolution"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(call.id, "وضعیت تکامل نمایش داده شد.")
-        return
-
-    if key == "world" and action in ("discover", "status"):
-        if action == "discover":
-            ok, result = world_map_discover(call.from_user.id)
-        else:
-            ok, result = True, ""
-        panel = world_map_panel_text(call.from_user.id)
-        content = (result + "\n\n" if result else "") + panel
-        send_feature_card(
-            call.message.chat.id,
-            content,
-            reply_markup=feature_menu_keyboard("world"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(
-            call.id, "انجام شد." if ok else result[:180],
-            show_alert=not ok
-        )
-        return
-
-    if key == "castle" and action in ("create", "status", "rooms"):
-        if action == "create":
-            ok, result = castle_create(call.from_user)
-        else:
-            ok, result = True, ""
-        panel = castle_panel_text(call.from_user.id)
-        content = (result + "\n\n" if result else "") + panel
-        send_feature_card(
-            call.message.chat.id,
-            content,
-            reply_markup=feature_menu_keyboard("castle"),
-            parse_mode="HTML"
-        )
-        bot.answer_callback_query(
-            call.id, "انجام شد." if ok else result[:180],
-            show_alert=not ok
-        )
-        return
-
     if action not in ("home", "help"):
         bot.answer_callback_query(call.id, "درخواست معتبر نیست.")
         return
@@ -4351,24 +4186,14 @@ def feature_menu_callback(call):
     content = (
         world_boss_panel_text(call.message.chat.id)
         if key == "boss" and not guide
-        else dungeon_panel_text(call.message.chat.id)
-        if key == "dungeon" and not guide
         else hunter_panel_text()
         if key == "hunter" and not guide
-        else relic_panel_text(call.from_user.id)
-        if key == "relic" and not guide
         else tournament_panel_text(call.from_user.id)
         if key == "tournament" and not guide
         else achievements_panel_text(call.from_user.id)
         if key == "achievements" and not guide
         else quest_panel_text(call.from_user.id)
         if key == "quests" and not guide
-        else evolution_panel_text(call.from_user.id)
-        if key == "evolution" and not guide
-        else castle_panel_text(call.from_user.id)
-        if key == "castle" and not guide
-        else world_map_panel_text(call.from_user.id)
-        if key == "world" and not guide
         else feature_menu_text(key, guide)
     )
     send_feature_card(
@@ -4472,15 +4297,10 @@ def text_router(message):
         send_feature_card(
             message.chat.id,
             world_boss_panel_text(message.chat.id) if feature_key == "boss"
-            else dungeon_panel_text(message.chat.id) if feature_key == "dungeon"
             else hunter_panel_text() if feature_key == "hunter"
-            else relic_panel_text(message.from_user.id) if feature_key == "relic"
             else tournament_panel_text(message.from_user.id) if feature_key == "tournament"
             else achievements_panel_text(message.from_user.id) if feature_key == "achievements"
             else quest_panel_text(message.from_user.id) if feature_key == "quests"
-            else evolution_panel_text(message.from_user.id) if feature_key == "evolution"
-            else castle_panel_text(message.from_user.id) if feature_key == "castle"
-            else world_map_panel_text(message.from_user.id) if feature_key == "world"
             else feature_menu_text(feature_key),
             reply_markup=feature_menu_keyboard(feature_key, user_id=message.from_user.id),
             parse_mode="HTML"
