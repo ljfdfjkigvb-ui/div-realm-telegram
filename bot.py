@@ -4416,7 +4416,7 @@ def text_router(message):
         )
         return
 
-    if message.chat.type == "private" and text == "دیو تبدیل جم":
+    if message.chat.type in ("private", "group", "supergroup") and text == "دیو تبدیل جم":
         uid = message.from_user.id
         with closing(db()) as conn:
             row = conn.execute(
@@ -5411,6 +5411,29 @@ def skin_gun_page(chat_id, uid, weapon_index):
     )
 
 
+def send_skin_card(chat_id, uid, item, caption, keyboard):
+    image_path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)),
+        "assets",
+        item["image"],
+    )
+    if not os.path.isfile(image_path):
+        return send_owned_message(
+            chat_id, uid, caption,
+            reply_markup=keyboard, parse_mode="HTML",
+        )
+
+    with open(image_path, "rb") as photo:
+        sent = ui_send_photo(
+            chat_id, photo,
+            caption=caption,
+            reply_markup=keyboard,
+            parse_mode="HTML",
+        )
+    register_ui_owner(chat_id, sent.message_id, uid)
+    return sent
+
+
 def skin_mine_page(chat_id, uid, index=None):
     with closing(db()) as conn:
         rows = conn.execute(
@@ -5422,57 +5445,69 @@ def skin_mine_page(chat_id, uid, index=None):
     owned = [(row, SKIN_CATALOG.get(row["skin_key"])) for row in rows]
     owned = [(row, item) for row, item in owned if item]
 
-    if not owned:
+    if index is None:
         kb = types.InlineKeyboardMarkup(row_width=1)
-        kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
-        kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
-        send_owned_message(
-            chat_id, uid,
-            game_header("🎒 اسکین‌های من", "هنوز اسکینی در کلکسیونت نداری."),
-            reply_markup=kb
-        )
+        if not owned:
+            caption = game_header("🎒 اسکین‌های من", "هنوز اسکینی در کلکسیونت نداری.")
+            kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
+        else:
+            caption = game_header("🎒 کلکسیون اسکین‌های من", f"تعداد اسکین‌ها: {len(owned)}")
+            for i, (row, item) in enumerate(owned):
+                kb.add(types.InlineKeyboardButton(
+                    f"🎨 {item['name']} · {item['weapon']}",
+                    callback_data=f"skin:owned:{i}"
+                ))
+            kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
+        send_owned_message(chat_id, uid, caption, reply_markup=kb)
         return
 
-    if index is None:
-        index = len(owned) - 1
-    index = max(0, min(int(index), len(owned) - 1))
+    index = max(0, min(int(index), len(owned) - 1)) if owned else -1
+    if index < 0:
+        skin_mine_page(chat_id, uid)
+        return
 
     row, item = owned[index]
+    with closing(db()) as conn:
+        active = conn.execute(
+            "SELECT 1 FROM player_weapon_skin WHERE user_id=? AND weapon_key=? AND inventory_id=?",
+            (uid, item["weapon"], row["id"])
+        ).fetchone()
+
+    weapon_stats = WEAPONS.get(item["weapon"])
+    damage_text = ""
+    if weapon_stats:
+        low, high = weapon_stats["damage"]
+        bonus = item["bonus"]
+        damage_text = (
+            f"💥 دمیج نهایی: <b>{round(low * (100 + bonus) / 100)} تا "
+            f"{round(high * (100 + bonus) / 100)}</b>\n"
+        )
+
     caption = (
         game_header(f"🎨 {item['name']}", f"اسکین {index + 1} از {len(owned)}")
         + f"🔫 سلاح: <b>{escape(item['weapon'])}</b>\n"
-        + f"⚡ افزایش قدرت: <b>+{item['bonus']}%</b>\n"
+        + f"⚡ افزایش قدرت: <b>+{item['bonus']}٪</b>\n"
+        + damage_text
         + f"🏷️ شماره نسخه: <b>#{int(row['edition_no'] or 0)}</b>\n"
-        + f"🆔 شناسه کلکسیون: <b>#{row['id']}</b>"
+        + f"🆔 شناسه کلکسیون: <b>#{row['id']}</b>\n"
+        + ("🟢 وضعیت: فعال" if active else "⚪ وضعیت: غیرفعال")
     )
     if int(row["gifted_once"]):
         caption += "\n🔒 این نسخه قبلاً هدیه شده و قابل هدیه‌دادن مجدد نیست."
 
     kb = types.InlineKeyboardMarkup(row_width=2)
-    if len(owned) > 1:
-        nav = []
-        if index > 0:
-            nav.append(types.InlineKeyboardButton("⬅️ قبلی", callback_data=f"skin:owned:{index - 1}"))
-        if index < len(owned) - 1:
-            nav.append(types.InlineKeyboardButton("بعدی ➡️", callback_data=f"skin:owned:{index + 1}"))
-        if nav:
-            kb.row(*nav)
-
-    kb.add(types.InlineKeyboardButton(
-        f"⚔️ تجهیز {item['name']}", callback_data=f"skin:equip:{row['id']}"
-    ))
+    if not active:
+        kb.add(types.InlineKeyboardButton(
+            f"⚔️ فعال کردن", callback_data=f"skin:equip:{row['id']}"
+        ))
     if not int(row["gifted_once"]):
         kb.add(types.InlineKeyboardButton(
-            f"🎁 هدیه {item['name']}", callback_data=f"skin:gift:{row['id']}"
+            "🎁 هدیه دادن", callback_data=f"skin:gift:{row['id']}"
         ))
-    kb.add(types.InlineKeyboardButton("🛒 فروشگاه اسکین", callback_data="skin:menu"))
-    kb.add(types.InlineKeyboardButton("🔙 بازگشت به صفحه قبل", callback_data="nav:back"))
-
-    send_owned_message(
-        chat_id, uid, caption,
-        reply_markup=kb, parse_mode="HTML"
-    )
-
+    kb.add(types.InlineKeyboardButton(
+        "🔙 بازگشت به اسکین‌های من", callback_data="skin:mine"
+    ))
+    send_skin_card(chat_id, uid, item, caption, kb)
 
 def send_asset_card(chat_id, relpath, caption, keyboard=None, user_id=None):
     # Legacy game artwork is disabled; preserve all text and buttons.
@@ -6571,7 +6606,7 @@ def show_skin_detail(chat_id, uid, key):
         + f"💎 قیمت: <b>{fmt_num(item['price'])} جم</b>\n"
         + f"{stock_text}"
     )
-    send_owned_message(chat_id, uid, caption, reply_markup=kb)
+    send_skin_card(chat_id, uid, item, caption, kb)
 
 
 def show_weapon_detail(chat_id, uid, weapon):
