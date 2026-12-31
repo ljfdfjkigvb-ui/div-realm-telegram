@@ -991,7 +991,7 @@ def register_new_player_referral(user):
                 user_id, username, first_name, souls,
                 hp, max_hp, land_plots, active_at
             )
-            VALUES (?, ?, ?, 100000, 100, 100, 1, ?)
+            VALUES (?, ?, ?, 20000, 100, 100, 1, ?)
         """, (
             user.id,
             user.username or "",
@@ -1043,7 +1043,7 @@ def get_player(user, conn=None, track_activity=True):
                 """INSERT INTO players
                    (user_id, username, first_name, souls, hp, max_hp,
                     land_plots, active_at)
-                   VALUES (?, ?, ?, 100000, 100, 100, 1, ?)""",
+                   VALUES (?, ?, ?, 20000, 100, 100, 1, ?)""",
                 (
                     user.id,
                     user.username or "",
@@ -4227,7 +4227,68 @@ def text_router(message):
             (time.time(), message.from_user.id)
         )
         conn.commit()
+
     text = message.text.strip()
+
+    if message.chat.type == "private" and text == "اعمال اصلاح موجودی":
+        if message.from_user.id != OWNER_ADMIN_ID:
+            bot.reply_to(message, "⛔ این فرمان فقط برای مالک اصلی است.")
+            return
+
+        stamp = time.strftime("%Y%m%d_%H%M%S", time.gmtime())
+        backup_path = f"{DB_PATH}.before_soul_reset_{stamp}.bak"
+
+        try:
+            with closing(db()) as src:
+                backup = sqlite3.connect(backup_path)
+                try:
+                    src.backup(backup)
+                    integrity = backup.execute("PRAGMA integrity_check").fetchone()[0]
+                    players_count = backup.execute(
+                        "SELECT COUNT(*) FROM players"
+                    ).fetchone()[0]
+                    if integrity != "ok":
+                        raise RuntimeError("بررسی سلامت نسخه پشتیبان ناموفق بود.")
+                    if players_count == 0:
+                        raise RuntimeError("جدول بازیکنان خالی است؛ عملیات متوقف شد.")
+                finally:
+                    backup.close()
+
+            with closing(db()) as conn:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute("""
+                    CREATE TABLE IF NOT EXISTS div_realm_maintenance (
+                        action TEXT PRIMARY KEY,
+                        completed_at REAL NOT NULL
+                    )
+                """)
+                done = conn.execute(
+                    "SELECT 1 FROM div_realm_maintenance WHERE action=?",
+                    ("souls_20000_levels_10000",)
+                ).fetchone()
+                if done:
+                    conn.rollback()
+                    bot.reply_to(message, "این اصلاح قبلاً انجام شده و دوباره اجرا نمی‌شود.")
+                    return
+
+                conn.execute("UPDATE players SET souls=20000")
+                conn.execute("UPDATE players SET level=10000 WHERE level>10000")
+                conn.execute(
+                    "INSERT INTO div_realm_maintenance(action, completed_at) VALUES (?, ?)",
+                    ("souls_20000_levels_10000", time.time())
+                )
+                conn.commit()
+
+            bot.reply_to(
+                message,
+                f"✅ اصلاح انجام شد.\nتعداد بازیکنان: {players_count:,}\n"
+                f"موجودی روح همه: ۲۰٬۰۰۰\nسطح‌های بالاتر از ۱۰٬۰۰۰ اصلاح شدند.\n"
+                f"نسخه پشتیبان: {backup_path}"
+            )
+        except Exception:
+            log.exception("Owner player balance maintenance failed")
+            bot.reply_to(message, "❌ عملیات ناموفق بود. گزارش خطا در گزارش‌های ربات ثبت شد.")
+        return
 
     if message.chat.type == "private" and text in ("بانک جم", "مدیریت بانک جم"):
         uid = message.from_user.id
