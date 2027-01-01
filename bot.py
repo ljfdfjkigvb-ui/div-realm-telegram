@@ -2713,9 +2713,9 @@ def world_boss_current(conn, group_id):
     # هر ۸ ساعت یک باس تازه؛ باس قبلی تا مهلت ۱۲ ساعته‌اش باقی می‌ماند.
     if not b or now - float(b["started_at"]) >= 8 * 3600:
         kind, hp = random.choice([
-            ("سایه‌خوار", 50000),
-            ("فرمانروای دوزخ", 100000),
-            ("خدای ویرانی", 250000)
+            ("سایه‌خوار", 20000),
+            ("فرمانروای دوزخ", 18000),
+            ("خدای ویرانی", 15000)
         ])
         conn.execute(
             """INSERT INTO feature_world_boss_rooms
@@ -2856,7 +2856,7 @@ def world_boss_attack(user, group_id, boss_id=None):
         conn.execute("""INSERT INTO feature_world_boss_room_cooldowns(group_id,user_id,last_attack) VALUES(?,?,?)
             ON CONFLICT(group_id,user_id) DO UPDATE SET last_attack=excluded.last_attack""",(group_id,user.id,now))
         if remain==0:
-            pools={"سایه‌خوار":1000,"فرمانروای دوزخ":1500,"خدای ویرانی":2500}
+            pools={"سایه‌خوار": 50000, "فرمانروای دوزخ": 40000, "خدای ویرانی": 30000}
             marker=conn.execute(
                 "INSERT OR IGNORE INTO feature_world_boss_payouts(boss_id,paid_at) VALUES(?,?)",
                 (b["boss_id"],now)
@@ -2879,7 +2879,7 @@ def world_boss_attack(user, group_id, boss_id=None):
                         shares[i % len(shares)][1]+=1
                     for r,(uid,share) in zip(contributors,shares):
                         if share:
-                            conn.execute("UPDATE players SET gems=gems+? WHERE user_id=?",(share,uid))
+                            conn.execute("UPDATE players SET souls=souls+? WHERE user_id=?",(share,uid))
                         if uid==user.id:
                             my_reward=share
                         player_name=(r["first_name"] or r["username"] or str(uid))
@@ -2888,13 +2888,13 @@ def world_boss_attack(user, group_id, boss_id=None):
         conn.commit()
     if remain==0 and reward_notice:
         notice="🏆 تقسیم جایزه باس بین تمام مهاجمان:\n"
-        notice+="\n".join(f"👤 {escape(str(name))}: 💎 {share:,} جم" for name,share,_ in reward_notice)
+        notice+="\n".join(f"👤 {escape(str(name))}: 👻 {share:,} روح" for name,share,_ in reward_notice)
         try:
             bot.send_message(group_id,notice,parse_mode="HTML")
         except Exception:
             log.exception("World boss reward announcement failed")
     msg=f"⚔️ <b>آسیب سلاح:</b> {wd}\n🪖 <b>آسیب سربازان:</b> {sd}\n💥 <b>مجموع:</b> {fmt_num(damage)}\n❤️ <b>جان باقی‌مانده:</b> {fmt_num(remain)}"
-    if remain==0: msg+=f"\n🏆 باس این گروه شکست خورد!\n💎 سهم جم تو: {my_reward:,}"
+    if remain==0: msg+=f"\n🏆 باس این گروه شکست خورد!\n👻 سهم روح تو: {my_reward:,}"
     return True,msg
 
 
@@ -9435,9 +9435,9 @@ def world_boss_scheduler():
     import time
 
     rewards = {
-        "سایه‌خوار": 1000,
-        "فرمانروای دوزخ": 1500,
-        "خدای ویرانی": 2500,
+        "سایه‌خوار": 50000,
+        "فرمانروای دوزخ": 40000,
+        "خدای ویرانی": 30000,
     }
 
     stories = [
@@ -9511,8 +9511,8 @@ def world_boss_scheduler():
                                 "🟥🟥🟥🟥🟥🟥🟥🟥🟥🟥",
                                 "⚔️ درجه سختی: <b>" +
                                 ("آسان" if boss_name == "سایه‌خوار" else "سخت" if boss_name == "فرمانروای دوزخ" else "افسانه‌ای") + "</b>",
-                                "💎 جایزهٔ کل: <b>" +
-                                fmt_num(rewards.get(boss_name, 0)) + " جم</b>",
+                                "👻 جایزهٔ کل: <b>" +
+                                fmt_num(rewards.get(boss_name, 0)) + " روح</b>",
                                 "⚔️ برای حمله، به همین پیام ریپلای کن و بنویس: <b>دیو دیو</b>",
                                 "⏳ مهلت حمله: ۱۲ ساعت",
                             ])
