@@ -430,6 +430,44 @@ def init_db():
             CREATE TABLE IF NOT EXISTS ui_owners (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(chat_id,message_id));
         """)
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS weapon_inventory (
+                user_id INTEGER NOT NULL,
+                weapon_key TEXT NOT NULL,
+                acquired_at REAL NOT NULL DEFAULT 0,
+                ammo INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(user_id, weapon_key)
+            );
+            CREATE INDEX IF NOT EXISTS idx_weapon_inventory_user
+                ON weapon_inventory(user_id);
+        """)
+        weapon_inventory_columns = {
+            row["name"] for row in conn.execute("PRAGMA table_info(weapon_inventory)")
+        }
+        if "ammo" not in weapon_inventory_columns:
+            conn.execute(
+                "ALTER TABLE weapon_inventory ADD COLUMN ammo INTEGER NOT NULL DEFAULT 0"
+            )
+        conn.execute(
+            "INSERT OR IGNORE INTO weapon_inventory(user_id, weapon_key, acquired_at, ammo) "
+            "SELECT user_id, weapon, ?, COALESCE(ammo, 0) FROM players "
+            "WHERE COALESCE(weapon, '') != ''",
+            (time.time(),),
+        )
+        conn.execute("""
+            UPDATE weapon_inventory
+            SET ammo = (
+                SELECT COALESCE(p.ammo, 0)
+                FROM players p
+                WHERE p.user_id = weapon_inventory.user_id
+            )
+            WHERE EXISTS (
+                SELECT 1 FROM players p
+                WHERE p.user_id = weapon_inventory.user_id
+                  AND p.weapon = weapon_inventory.weapon_key
+            )
+        """)
+
+        conn.executescript("""
             CREATE TABLE IF NOT EXISTS weapon_skin_inventory (
                 id INTEGER PRIMARY KEY AUTOINCREMENT,
                 user_id INTEGER NOT NULL,
@@ -1838,29 +1876,74 @@ def buy_weapon(call, weapon):
     user = call.from_user
     info = WEAPONS.get(weapon)
     if not info:
-        bot.answer_callback_query(call.id, "این سلاح وجود ندارد.", show_alert=True); return
+        bot.answer_callback_query(call.id, "این سلاح وجود ندارد.", show_alert=True)
+        return
     currency = info.get("currency", "souls")
     field = "gems" if currency == "gems" else "souls"
     with closing(db()) as conn:
-        row = conn.execute(f"SELECT {field}, weapon FROM players WHERE user_id=?", (user.id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        row = conn.execute(
+            f"SELECT {field}, weapon FROM players WHERE user_id=?", (user.id,)
+        ).fetchone()
+        if not row:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "ابتدا وارد بازی شو.", show_alert=True)
+            return
+        owned = conn.execute(
+            "SELECT 1 FROM weapon_inventory WHERE user_id=? AND weapon_key=?",
+            (user.id, weapon),
+        ).fetchone()
         if row["weapon"] == weapon:
-            bot.answer_callback_query(call.id, "این سلاح همین الان دستته.", show_alert=True); return
+            conn.rollback()
+            bot.answer_callback_query(call.id, "این سلاح همین الان دستته.", show_alert=True)
+            return
+        if owned:
+            conn.rollback()
+            bot.answer_callback_query(
+                call.id, "این سلاح را قبلاً خریدی؛ از دیو انبار فعالش کن.", show_alert=True
+            )
+            return
         if int(row[field]) < int(info["price"]):
-            bot.answer_callback_query(call.id, f"موجودی کافی نداری؛ قیمت {fmt_num(info['price'])} {('جم' if currency == 'gems' else 'روح')} است.", show_alert=True); return
-        conn.execute(f"UPDATE players SET {field}={field}-?, weapon=?, ammo=0 WHERE user_id=?", (info["price"], weapon, user.id))
+            conn.rollback()
+            bot.answer_callback_query(
+                call.id,
+                f"موجودی کافی نداری؛ قیمت {fmt_num(info['price'])} {('جم' if currency == 'gems' else 'روح')} است.",
+                show_alert=True,
+            )
+            return
+        now = time.time()
+        conn.execute(
+            "INSERT OR IGNORE INTO weapon_inventory(user_id, weapon_key, acquired_at, ammo) VALUES(?,?,?,0)",
+            (user.id, row["weapon"], now),
+        )
+        conn.execute(
+            "UPDATE weapon_inventory SET ammo=? WHERE user_id=? AND weapon_key=?",
+            (int(conn.execute("SELECT ammo FROM players WHERE user_id=?", (user.id,)).fetchone()["ammo"] or 0), user.id, row["weapon"]),
+        )
+        conn.execute(
+            "INSERT OR IGNORE INTO weapon_inventory(user_id, weapon_key, acquired_at, ammo) VALUES(?,?,?,0)",
+            (user.id, weapon, now),
+        )
+        next_ammo = conn.execute(
+            "SELECT ammo FROM weapon_inventory WHERE user_id=? AND weapon_key=?",
+            (user.id, weapon),
+        ).fetchone()["ammo"]
+        conn.execute(
+            f"UPDATE players SET {field}={field}-?, weapon=?, ammo=? WHERE user_id=?",
+            (info["price"], weapon, int(next_ammo or 0), user.id),
+        )
         conn.commit()
         balance = int(row[field]) - int(info["price"])
-    bot.answer_callback_query(call.id, "⚔️ سلاح با موفقیت تجهیز شد!")
+    bot.answer_callback_query(call.id, "⚔️ سلاح جدید خریداری و فعال شد!")
     nav_save(call.message.chat.id, user.id, "section:shop", push=False)
     bot.send_message(
         call.message.chat.id,
-        game_header("⚔️ سلاح جدید تجهیز شد", "قدرت جنگی تو ارتقا پیدا کرد!")
-        + f"🗡️ سلاح: <b>{escape(weapon)}</b>\n"
+        game_header("⚔️ سلاح جدید تجهیز شد", "سلاح قبلی در انبارت محفوظ ماند!")
+        + f"🗡️ سلاح فعال: <b>{escape(weapon)}</b>\n"
         + f"💰 موجودی باقی‌مانده: <b>{fmt_num(balance)} {'جم' if currency == 'gems' else 'روح'}</b>\n"
         + "━━━━━━━━━━━━━━━━━━",
-        reply_markup=shop_keyboard()
+        reply_markup=shop_keyboard(),
     )
-
 
 def begin_purchase_for_user(chat_id, user):
     get_player(user)
@@ -5466,7 +5549,21 @@ def section_keyboard(section, user_id=None):
                 callback_data="armor:buy:" + key
             ))
     elif section == "inventory":
-        kb.add(types.InlineKeyboardButton("⚔️ فروشگاه سلاح", callback_data="section:shop"), types.InlineKeyboardButton("🪖 پادگان", callback_data="section:soldiers"))
+        if user_id:
+            with closing(db()) as conn:
+                current = conn.execute("SELECT weapon FROM players WHERE user_id=?", (user_id,)).fetchone()
+                owned_weapons = conn.execute(
+                    "SELECT weapon_key FROM weapon_inventory WHERE user_id=? ORDER BY acquired_at, weapon_key",
+                    (user_id,),
+                ).fetchall()
+            active_weapon = current["weapon"] if current else ""
+            for item in owned_weapons:
+                weapon_key = item["weapon_key"]
+                if weapon_key in WEAPONS:
+                    mark = "✅ " if weapon_key == active_weapon else "⚔️ "
+                    label = f"{mark}{weapon_key}" + (" (فعال)" if weapon_key == active_weapon else " — فعال‌سازی")
+                    kb.add(types.InlineKeyboardButton(label, callback_data="weapon:activate:" + weapon_key))
+        kb.add(types.InlineKeyboardButton("⚔️ فروشگاه سلاح", callback_data="section:shop"), types.InlineKeyboardButton(" 🪖 پادگان", callback_data="section:soldiers"))
         kb.add(types.InlineKeyboardButton("🍖 تصویر آذوقه", callback_data="food:view"))
     elif section == "vault":
         return vault_keyboard(user_id)
@@ -8319,6 +8416,49 @@ def expansion_callback(call):
         return
     if data[0] == "weapon" and data[1] == "buy":
         buy_weapon(call, ":".join(data[2:])); return
+    if data[0] == "weapon" and data[1] == "activate":
+        weapon = ":".join(data[2:])
+        if weapon not in WEAPONS:
+            bot.answer_callback_query(call.id, "سلاح نامعتبر است.", show_alert=True)
+            return
+        with closing(db()) as conn:
+            conn.execute("BEGIN IMMEDIATE")
+            player = conn.execute("SELECT weapon, ammo FROM players WHERE user_id=?", (uid,)).fetchone()
+            owned = conn.execute(
+                "SELECT 1 FROM weapon_inventory WHERE user_id=? AND weapon_key=?",
+                (uid, weapon),
+            ).fetchone()
+            if not player or not owned:
+                conn.rollback()
+                bot.answer_callback_query(call.id, "این سلاح در انبار تو نیست.", show_alert=True)
+                return
+            if player["weapon"] == weapon:
+                conn.rollback()
+                bot.answer_callback_query(call.id, "این سلاح همین الان فعاله.", show_alert=True)
+                return
+            now = time.time()
+            conn.execute(
+                "INSERT OR IGNORE INTO weapon_inventory(user_id, weapon_key, acquired_at, ammo) VALUES(?,?,?,0)",
+                (uid, player["weapon"], now),
+            )
+            conn.execute(
+                "UPDATE weapon_inventory SET ammo=? WHERE user_id=? AND weapon_key=?",
+                (int(player["ammo"] or 0), uid, player["weapon"]),
+            )
+            next_ammo = conn.execute(
+                "SELECT ammo FROM weapon_inventory WHERE user_id=? AND weapon_key=?",
+                (uid, weapon),
+            ).fetchone()["ammo"]
+            conn.execute(
+                "UPDATE players SET weapon=?, ammo=? WHERE user_id=?",
+                (weapon, int(next_ammo or 0), uid),
+            )
+            conn.commit()
+        bot.answer_callback_query(call.id, "⚔️ سلاح با موفقیت فعال شد!")
+        nav_save(call.message.chat.id, uid, "section:inventory", push=False)
+        send_section(call.message.chat.id, "inventory", uid)
+        return
+
     if data[0] == "weapon" and data[1] == "view":
         weapon = ":".join(data[2:])
         if weapon not in WEAPONS:
