@@ -58,7 +58,7 @@ ASSET_DIR = Path(__file__).resolve().parent / "assets"
 CARD_NUMBER = os.getenv("CARD_NUMBER", "").strip()
 CARD_OWNER = os.getenv("CARD_OWNER", "").strip()
 GEM_PACKAGE = 1000
-GEM_PRICE_TOMAN = 50000
+GEM_PRICE_TOMAN = 40000
 GEM_TO_SOULS = 100000
 REFERRAL_REWARD_GEMS = 2000
 
@@ -428,6 +428,8 @@ def init_db():
             "status": "TEXT NOT NULL DEFAULT 'pending'",
             "created_at": "REAL DEFAULT 0",
             "reviewed_at": "REAL DEFAULT 0",
+            "photo_file_id": "TEXT DEFAULT ''",
+            "amount_words": "TEXT DEFAULT ''",
         }.items():
             ensure_column(conn, "receipts", name, definition)
         conn.executescript("""
@@ -1563,49 +1565,31 @@ def admin_commands(message):
 
 @bot.message_handler(content_types=["photo"])
 def receipt_photo(message):
-    # A photo is treated as a receipt only after the user has explicitly started the purchase flow.
     with closing(db()) as conn:
-        pending = conn.execute(
-            "SELECT id FROM receipts WHERE user_id=? AND status='awaiting_photo' ORDER BY id DESC LIMIT 1",
+        state = conn.execute(
+            "SELECT state FROM user_states WHERE user_id=?",
             (message.from_user.id,)
         ).fetchone()
-        if not pending:
+        if not state or state["state"] != "gem_receipt_photo":
             return
-        receipt_id = pending["id"]
+        now = time.time()
+        cur = conn.execute(
+            "INSERT INTO receipts(user_id,gems,amount,status,created_at,photo_file_id) "
+            "VALUES(?,0,0,'awaiting_details',?,?)",
+            (message.from_user.id, now, message.photo[-1].file_id)
+        )
+        receipt_id = cur.lastrowid
         conn.execute(
-            "UPDATE receipts SET status='pending', created_at=? WHERE id=?",
-            (time.time(), receipt_id)
+            "UPDATE user_states SET state='gem_receipt_details',payload=?,updated_at=? WHERE user_id=?",
+            (str(receipt_id), now, message.from_user.id)
         )
         conn.commit()
-    if not ADMIN_IDS:
-        bot.reply_to(message, "رسید ثبت شد، اما شناسه مدیر هنوز تنظیم نشده است.")
-        return
-    caption = (
-        "🧾 <b>رسید خرید جم</b>\n"
-        f"شماره درخواست: <code>#{receipt_id}</code>\n"
-        f"بازیکن: {message.from_user.first_name or 'بازیکن'}\n"
-        f"شناسه: <code>{message.from_user.id}</code>\n"
-        f"مبلغ اعلام‌شده توسط بازیکن: <b>{fmt_num(receipt_amount_for_id(receipt_id))} تومان</b>\n"
-        "برای تأیید، دکمه تأیید را بزنید و مبلغ واقعی واریزی را در چت مدیر ارسال کنید.\n"
-        "⚠️ مبلغ اعلامی بازیکن ملاک واریز نیست."
+    bot.reply_to(
+        message,
+        f"📸 عکس رسید درخواست <code>#{receipt_id}</code> دریافت شد.\n"
+        "لطفاً مبلغ را به عدد و حروف وارد نمایید.\n"
+        "نمونه: <code>40000 - چهل هزار تومان</code>"
     )
-    kb = types.InlineKeyboardMarkup()
-    kb.row(
-        types.InlineKeyboardButton("✅ تأیید و واریز جم", callback_data=f"receipt:ok:{receipt_id}"),
-        types.InlineKeyboardButton("❌ رد رسید", callback_data=f"receipt:no:{receipt_id}")
-    )
-    sent_to = []
-    for admin_id in ADMIN_IDS:
-        try:
-            bot.send_photo(admin_id, message.photo[-1].file_id, caption=caption, reply_markup=kb)
-            sent_to.append(admin_id)
-        except ApiTelegramException as exc:
-            log.exception("Could not forward receipt to admin %s: %s", admin_id, exc)
-
-    if sent_to:
-        bot.reply_to(message, "✅ رسید برای مدیر ارسال شد. بعد از بررسی دستی نتیجه اعلام می‌شود.")
-    else:
-        bot.reply_to(message, "ارسال رسید به مدیران ناموفق بود. هر دو مدیر باید یک بار به ربات /start بدهند.")
 
 
 @bot.callback_query_handler(func=lambda call: True)
@@ -1628,6 +1612,111 @@ def global_callback_access_guard(call):
             )
             conn.commit()
     return ContinueHandling()
+
+
+@bot.callback_query_handler(func=lambda call: call.data.startswith("receipt_user:"))
+def receipt_user_callback(call):
+    try:
+        _, action, raw_id = call.data.split(":")
+        rid = int(raw_id)
+    except Exception:
+        bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+        return
+
+    with closing(db()) as conn:
+        rec = conn.execute(
+            "SELECT * FROM receipts WHERE id=? AND user_id=?",
+            (rid, call.from_user.id)
+        ).fetchone()
+        if not rec or rec["status"] != "awaiting_user_confirmation":
+            bot.answer_callback_query(call.id, "این درخواست دیگر فعال نیست.", show_alert=True)
+            return
+
+        if action == "cancel":
+            conn.execute(
+                "UPDATE receipts SET status='cancelled', reviewed_at=? WHERE id=?",
+                (time.time(), rid)
+            )
+            conn.execute(
+                "DELETE FROM user_states WHERE user_id=? AND state='gem_receipt_details'",
+                (call.from_user.id,)
+            )
+            conn.commit()
+            bot.answer_callback_query(call.id, "ارسال رسید لغو شد.")
+            try:
+                bot.edit_message_text(
+                    f"❌ ارسال رسید شماره #{rid} لغو شد. سابقهٔ درخواست محفوظ ماند.",
+                    call.message.chat.id, call.message.message_id
+                )
+            except ApiTelegramException:
+                pass
+            return
+
+        if action != "confirm":
+            bot.answer_callback_query(call.id, "عملیات نامعتبر است.", show_alert=True)
+            return
+        if not ADMIN_IDS:
+            bot.answer_callback_query(call.id, "شناسه مدیر تنظیم نشده است.", show_alert=True)
+            return
+
+        changed = conn.execute(
+            "UPDATE receipts SET status='sending_to_admin' "
+            "WHERE id=? AND user_id=? AND status='awaiting_user_confirmation'",
+            (rid, call.from_user.id)
+        ).rowcount
+        if not changed:
+            bot.answer_callback_query(call.id, "این رسید قبلاً ارسال شده است.", show_alert=True)
+            return
+        conn.commit()
+
+    caption = (
+        "🧾 <b>رسید خرید جم</b>\n"
+        f"شماره درخواست: <code>#{rid}</code>\n"
+        f"بازیکن: {call.from_user.first_name or 'بازیکن'}\n"
+        f"شناسه: <code>{call.from_user.id}</code>\n"
+        f"مبلغ به عدد: <b>{fmt_num(int(rec['amount']))} تومان</b>\n"
+        f"مبلغ به حروف: <b>{escape(rec['amount_words'] or '—')}</b>\n"
+        "برای بررسی، دکمه تأیید یا رد را بزنید. مبلغ واقعی را مدیر تعیین می‌کند."
+    )
+    kb = types.InlineKeyboardMarkup()
+    kb.row(
+        types.InlineKeyboardButton("✅ تأیید و واریز جم", callback_data=f"receipt:ok:{rid}"),
+        types.InlineKeyboardButton("❌ رد رسید", callback_data=f"receipt:no:{rid}")
+    )
+    sent_to = 0
+    for admin_id in ADMIN_IDS:
+        try:
+            bot.send_photo(admin_id, rec["photo_file_id"], caption=caption, reply_markup=kb)
+            sent_to += 1
+        except ApiTelegramException as exc:
+            log.exception("Could not forward receipt to admin %s: %s", admin_id, exc)
+
+    with closing(db()) as conn:
+        if sent_to:
+            conn.execute(
+                "UPDATE receipts SET status='pending' WHERE id=? AND status='sending_to_admin'",
+                (rid,)
+            )
+            conn.execute("DELETE FROM user_states WHERE user_id=? AND state='gem_receipt_details'", (call.from_user.id,))
+            conn.commit()
+        else:
+            conn.execute(
+                "UPDATE receipts SET status='awaiting_user_confirmation' WHERE id=? AND status='sending_to_admin'",
+                (rid,)
+            )
+            conn.commit()
+
+    if sent_to:
+        bot.answer_callback_query(call.id, "رسید برای مدیران ارسال شد.")
+        try:
+            bot.edit_message_text(
+                f"✅ رسید شماره #{rid} برای مدیران ارسال شد. نتیجه پس از بررسی اعلام می‌شود.",
+                call.message.chat.id, call.message.message_id
+            )
+        except ApiTelegramException:
+            pass
+    else:
+        bot.answer_callback_query(call.id, "ارسال به مدیران ناموفق بود؛ دوباره تلاش کن.", show_alert=True)
 
 
 @bot.callback_query_handler(func=lambda call: call.data.startswith("receipt:"))
@@ -2037,16 +2126,21 @@ def buy_weapon(call, weapon):
 def begin_purchase_for_user(chat_id, user):
     get_player(user)
     with closing(db()) as conn:
-        conn.execute("INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at", (user.id, "gem_amount", "", time.time()))
+        conn.execute(
+            "INSERT INTO user_states(user_id,state,payload,updated_at) VALUES(?,?,?,?) "
+            "ON CONFLICT(user_id) DO UPDATE SET state=excluded.state,payload='',updated_at=excluded.updated_at",
+            (user.id, "gem_receipt_photo", "", time.time())
+        )
         conn.commit()
     bot.send_message(
         chat_id,
         game_header("خرید جم", "افزایش ذخیرهٔ جادویی جنگجو") +
-        "هرچقدر پول پرداخت کنید، به همان نسبت جم برایتان واریز می‌شود.\n"
-        "💰 نرخ تبدیل: هر ۵۰٬۰۰۰ تومان = ۱٬۰۰۰ جم\n"
+        "💰 نرخ تبدیل: هر ۱٬۰۰۰ جم = ۴۰٬۰۰۰ تومان\n"
         f"💳 شماره کارت: <code>{CARD_NUMBER}</code>\n👤 به نام: <b>{CARD_OWNER}</b>\n"
-        "━━━━━━━━━━━━━━━━━━\nمبلغی را که می‌خواهی پرداخت کنی فقط به عدد و به تومان بفرست؛ سپس عکس رسید را ارسال کن.\n"
-        "⚠️ مقدار نهایی جم فقط پس از بررسی و تأیید مدیر واریز می‌شود.",
+        "━━━━━━━━━━━━━━━━━━\n"
+        "ابتدا مبلغ دلخواه را به شماره کارت بالا واریز کن، سپس عکس رسید پرداخت را همین‌جا بفرست.\n"
+        "بعد از ارسال عکس، مبلغ را به عدد و حروف از تو می‌پرسم.\n"
+        "⚠️ جم فقط پس از بررسی و تأیید مدیر واریز می‌شود.",
         reply_markup=back_keyboard()
     )
 
@@ -5001,6 +5095,69 @@ def text_router(message):
             handle_animal_attack(message)
             return
 
+    # Handle receipt amount (digits + words) before the digit-only router.
+    with closing(db()) as conn:
+        receipt_state = conn.execute(
+            "SELECT state,payload FROM user_states WHERE user_id=?",
+            (message.from_user.id,)
+        ).fetchone()
+
+        if receipt_state and receipt_state["state"] == "gem_receipt_details":
+            import re
+            match = re.fullmatch(
+                r"\s*([0-9۰-۹٠-٩][0-9۰-۹٠-٩,٬، ]*)\s*[-–—]\s*(\S.*)\s*",
+                text
+            )
+            if not match:
+                bot.reply_to(
+                    message,
+                    "لطفاً مبلغ را به عدد و حروف وارد نمایید.\n"
+                    "نمونه: <code>40000 - چهل هزار تومان</code>"
+                )
+                return
+
+            digits = match.group(1).translate(str.maketrans(
+                "۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩", "01234567890123456789"
+            ))
+            amount = int(re.sub(r"[,٬، ]", "", digits))
+            words = match.group(2).strip()
+
+            if amount <= 0 or amount > 1000000000 or not words:
+                bot.reply_to(message, "مبلغ معتبر وارد کن؛ حداکثر یک میلیارد تومان.")
+                return
+
+            rid = int(receipt_state["payload"])
+            updated = conn.execute(
+                "UPDATE receipts SET amount=?,amount_words=?,status='awaiting_user_confirmation' "
+                "WHERE id=? AND user_id=? AND status='awaiting_details'",
+                (amount, words, rid, message.from_user.id)
+            ).rowcount
+
+            if not updated:
+                bot.reply_to(message, "درخواست رسید معتبر نیست؛ دوباره خرید جم را شروع کن.")
+                return
+
+            conn.commit()
+
+            kb = types.InlineKeyboardMarkup()
+            kb.row(
+                types.InlineKeyboardButton(
+                    "✅ تأیید ارسال فیش", callback_data=f"receipt_user:confirm:{rid}"
+                ),
+                types.InlineKeyboardButton(
+                    "❌ لغو ارسال", callback_data=f"receipt_user:cancel:{rid}"
+                )
+            )
+            bot.reply_to(
+                message,
+                f"لطفاً اطلاعات رسید را بررسی کن:\n"
+                f"💰 مبلغ عددی: <b>{fmt_num(amount)} تومان</b>\n"
+                f"✍️ مبلغ به حروف: <b>{escape(words)}</b>\n"
+                "آیا ارسال فیش به مدیران را تأیید می‌کنی؟",
+                reply_markup=kb
+            )
+            return
+
     if text.isdigit():
         with closing(db()) as conn:
             st=conn.execute("SELECT state,payload FROM user_states WHERE user_id=?",(message.from_user.id,)).fetchone()
@@ -5408,14 +5565,6 @@ def text_router(message):
                     log.exception("Could not notify skin gift recipient")
                 return
 
-            if st and st["state"]=="gem_amount":
-                amount=int(text)
-                if amount<=0 or amount>1000000000:
-                    bot.reply_to(message,"مبلغ معتبر وارد کن."); return
-                conn.execute("INSERT INTO receipts(user_id,gems,amount,status,created_at) VALUES(?,0,?,'awaiting_photo',?)",(message.from_user.id,amount,time.time()))
-                conn.execute("DELETE FROM user_states WHERE user_id=?",(message.from_user.id,)); conn.commit()
-                bot.reply_to(message,f"مبلغ {amount:,} تومان ثبت شد. حالا پرداخت را انجام بده و عکس رسید را همین‌جا بفرست.")
-                return
     if text.startswith("دیو روح دادن"):
         if message.chat.type not in ("group", "supergroup"):
             bot.reply_to(message, "این دستور فقط داخل گروه قابل استفاده است.")
