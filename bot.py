@@ -636,6 +636,7 @@ def init_db():
         """)
         ensure_column(conn, "clan_members", "officer_order", "INTEGER DEFAULT 0")
         ensure_column(conn, "clans", "disbanded_at", "REAL DEFAULT 0")
+        ensure_column(conn, "clans", "treasury", "INTEGER NOT NULL DEFAULT 0")
 
         # Preserve unique deputy orders; repair duplicates and legacy rows deterministically.
         for clan_row in conn.execute(
@@ -848,6 +849,48 @@ def init_db():
                 ON feature_quests(user_id, status);
         """);
 
+        conn.executescript("""
+            CREATE TABLE IF NOT EXISTS clan_battle_sessions (
+                battle_id INTEGER PRIMARY KEY,
+                chat_id INTEGER NOT NULL DEFAULT 0,
+                status TEXT NOT NULL DEFAULT 'selecting',
+                started_at REAL DEFAULT 0,
+                ends_at REAL DEFAULT 0,
+                attacker_ready INTEGER NOT NULL DEFAULT 0,
+                defender_ready INTEGER NOT NULL DEFAULT 0,
+                finished_at REAL DEFAULT 0
+            );
+            CREATE TABLE IF NOT EXISTS clan_battle_teams (
+                battle_id INTEGER NOT NULL,
+                clan_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                hp INTEGER NOT NULL DEFAULT 100,
+                max_hp INTEGER NOT NULL DEFAULT 100,
+                damage INTEGER NOT NULL DEFAULT 0,
+                attacks INTEGER NOT NULL DEFAULT 0,
+                last_attack_at REAL NOT NULL DEFAULT 0,
+                knocked_out INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY (battle_id, user_id)
+            );
+            CREATE INDEX IF NOT EXISTS idx_clan_battle_teams_clan
+                ON clan_battle_teams(battle_id, clan_id);
+            CREATE TABLE IF NOT EXISTS clan_battle_attack_log (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                battle_id INTEGER NOT NULL,
+                attacker_id INTEGER NOT NULL,
+                target_id INTEGER NOT NULL,
+                damage INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS idx_clan_battle_attack_log_battle
+                ON clan_battle_attack_log(battle_id, created_at);
+            CREATE TABLE IF NOT EXISTS clan_battle_team_drafts (
+                battle_id INTEGER NOT NULL,
+                clan_id INTEGER NOT NULL,
+                user_id INTEGER NOT NULL,
+                PRIMARY KEY (battle_id, clan_id, user_id)
+            );
+        """)
         conn.commit()
 
 
@@ -1977,6 +2020,170 @@ def main_menu_callback(call):
     elif action == "shop":
         nav_save(chat_id, user.id, "hub")
         send_shop_hub(chat_id, user.id)
+
+
+
+def handle_clanwar_attack(message):
+    if message.chat.type not in ("group", "supergroup"):
+        return
+    if not message.reply_to_message or not message.reply_to_message.from_user:
+        bot.reply_to(message, "برای حمله قبیله‌ای باید روی پیام یکی از اعضای قبیله رقیب ریپلای کنی.")
+        return
+
+    attacker = message.from_user
+    target = message.reply_to_message.from_user
+    if attacker.is_bot or target.is_bot or attacker.id == target.id:
+        bot.reply_to(message, "هدف حمله معتبر نیست.")
+        return
+
+    now = time.time()
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        session = conn.execute(
+            """SELECT * FROM clan_battle_sessions
+               WHERE chat_id=? AND status='active' AND ends_at>?""",
+            (message.chat.id, now)
+        ).fetchone()
+        if not session:
+            conn.rollback()
+            bot.reply_to(message, "در این گروه جنگ قبیله‌ای فعالی وجود ندارد.")
+            return
+
+        battle_id = int(session["battle_id"])
+        a_team = conn.execute(
+            "SELECT * FROM clan_battle_teams WHERE battle_id=? AND user_id=?",
+            (battle_id, attacker.id)
+        ).fetchone()
+        t_team = conn.execute(
+            "SELECT * FROM clan_battle_teams WHERE battle_id=? AND user_id=?",
+            (battle_id, target.id)
+        ).fetchone()
+
+        if not a_team or not t_team or int(a_team["clan_id"]) == int(t_team["clan_id"]):
+            conn.rollback()
+            bot.reply_to(message, "فقط اعضای دو تیم رقیب می‌توانند به یکدیگر حمله کنند.")
+            return
+        if int(a_team["knocked_out"]) or int(t_team["knocked_out"]):
+            conn.rollback()
+            bot.reply_to(message, "یکی از این دو بازیکن از نبرد خارج شده است.")
+            return
+
+        wait = max(0, 30 - int(now - float(a_team["last_attack_at"] or 0)))
+        if wait > 0:
+            conn.rollback()
+            bot.reply_to(message, f"⏳ برای حمله قبیله‌ای بعدی {wait} ثانیه صبر کن.")
+            return
+        conn.commit()
+
+    get_player(attacker)
+    get_player(target, track_activity=False)
+    a = refresh_player(attacker.id)
+    t = refresh_player(target.id)
+
+    weapon_stats = WEAPONS.get(a["weapon"], WEAPONS["خنجر زنگ‌زده"])
+    weapon_damage = random.randint(*weapon_stats["damage"])
+    skin_name = ""
+    with closing(db()) as conn:
+        active_skin = conn.execute(
+            """SELECT i.skin_key, i.edition_no
+               FROM player_weapon_skin p
+               JOIN weapon_skin_inventory i ON i.id=p.inventory_id
+               WHERE p.user_id=? AND p.weapon_key=? AND i.user_id=?""",
+            (attacker.id, a["weapon"], attacker.id)
+        ).fetchone()
+        troop_rows = conn.execute(
+            "SELECT soldier_type FROM soldier_units WHERE user_id=?",
+            (attacker.id,)
+        ).fetchall()
+
+    if active_skin:
+        skin_spec = SKIN_CATALOG.get(active_skin["skin_key"])
+        if skin_spec and skin_spec["weapon"] == a["weapon"]:
+            weapon_damage = int(round(
+                weapon_damage * (100 + skin_spec["bonus"]) / 100
+            ))
+            skin_name = f" · اسکین {escape(skin_spec['name'])}"
+
+    soldier_damage = 0
+    for troop in troop_rows:
+        troop_spec = SOLDIER_TYPES.get(
+            troop["soldier_type"], SOLDIER_TYPES["infantry"]
+        )
+        soldier_damage += random.randint(*troop_spec["damage"])
+
+    raw_damage = weapon_damage + soldier_damage
+    armor_percent = armor_reduction(str(t["armor"] or "خرقه کهنه"))
+    damage = max(1, round(raw_damage * (100 - armor_percent) / 100))
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        session = conn.execute(
+            """SELECT * FROM clan_battle_sessions
+               WHERE battle_id=? AND chat_id=? AND status='active' AND ends_at>?""",
+            (battle_id, message.chat.id, time.time())
+        ).fetchone()
+        a_team = conn.execute(
+            "SELECT * FROM clan_battle_teams WHERE battle_id=? AND user_id=?",
+            (battle_id, attacker.id)
+        ).fetchone()
+        t_team = conn.execute(
+            "SELECT * FROM clan_battle_teams WHERE battle_id=? AND user_id=?",
+            (battle_id, target.id)
+        ).fetchone()
+
+        if (not session or not a_team or not t_team
+                or int(a_team["knocked_out"]) or int(t_team["knocked_out"])
+                or int(a_team["clan_id"]) == int(t_team["clan_id"])):
+            conn.rollback()
+            bot.reply_to(message, "وضعیت نبرد تغییر کرده؛ دوباره بررسی کن.")
+            return
+
+        wait = max(0, 30 - int(time.time() - float(a_team["last_attack_at"] or 0)))
+        if wait > 0:
+            conn.rollback()
+            bot.reply_to(message, f"⏳ برای حمله بعدی {wait} ثانیه صبر کن.")
+            return
+
+        new_hp = max(0, int(t_team["hp"]) - damage)
+        conn.execute(
+            """UPDATE clan_battle_teams
+               SET last_attack_at=?, attacks=attacks+1, damage=damage+?
+               WHERE battle_id=? AND user_id=?""",
+            (time.time(), damage, battle_id, attacker.id)
+        )
+        conn.execute(
+            """UPDATE clan_battle_teams SET hp=?, knocked_out=?
+               WHERE battle_id=? AND user_id=?""",
+            (new_hp, int(new_hp <= 0), battle_id, target.id)
+        )
+        conn.execute(
+            """INSERT INTO clan_battle_attack_log
+               (battle_id,attacker_id,target_id,damage,created_at)
+               VALUES(?,?,?,?,?)""",
+            (battle_id, attacker.id, target.id, damage, time.time())
+        )
+        alive = conn.execute(
+            """SELECT clan_id, COUNT(*) AS alive
+               FROM clan_battle_teams
+               WHERE battle_id=? AND knocked_out=0
+               GROUP BY clan_id""",
+            (battle_id,)
+        ).fetchall()
+        eliminated = len(alive) < 2 or any(int(row["alive"]) == 0 for row in alive)
+        conn.commit()
+
+    bot.reply_to(
+        message,
+        game_header("گزارش حمله قبیله‌ای", "نبرد ۵ در برابر ۵")
+        + f"\n⚔️ مهاجم: <b>{safe_name(a)}</b>"
+        + f"\n🎯 هدف: <b>{safe_name(t)}</b>"
+        + f"\n🗡️ سلاح: <b>{escape(a['weapon'])}</b>{skin_name}"
+        + f"\n💥 دمیج: <b>{fmt_num(damage)}</b>"
+        + f"\n❤️ جان مستقل هدف: <b>{new_hp}/100</b>",
+        parse_mode="HTML"
+    )
+    if eliminated:
+        finalize_clan_battle(battle_id, early=True)
 
 
 def handle_attack(message):
@@ -4240,6 +4447,10 @@ def text_router(message):
 
     text = message.text.strip()
 
+    if text == "دیو حمله قبیله":
+        handle_clanwar_attack(message)
+        return
+
     if message.chat.type == "private" and text == "دیو آمار":
         if not is_admin(message.from_user.id):
             bot.reply_to(message, "⛔ دسترسی این بخش فقط برای مدیران فعال است.")
@@ -6494,64 +6705,323 @@ def challenge_clan(message):
         b = conn.execute("SELECT clan_id FROM clan_members WHERE user_id=?", (target.id,)).fetchone()
         if not a or a['role'] not in ('leader','officer') or not b or a['clan_id'] == b['clan_id']:
             bot.reply_to(message, "باید رئیس یا معاون قبیله باشی و بازیکن هدف عضو قبیله دیگری باشد."); return
+        conn.execute("BEGIN IMMEDIATE")
+        ongoing = conn.execute(
+            """SELECT 1
+               FROM clan_battle_sessions s
+               JOIN clan_battles b ON b.id=s.battle_id
+               WHERE s.status IN ('selecting','active')
+                 AND b.status IN ('pending','selecting','active')
+                 AND (s.chat_id=? OR b.attacker_clan IN (?,?)
+                      OR b.defender_clan IN (?,?))
+               LIMIT 1""",
+            (message.chat.id, a["clan_id"], b["clan_id"],
+             a["clan_id"], b["clan_id"])
+        ).fetchone()
+        if ongoing:
+            conn.rollback()
+            bot.reply_to(message, "یکی از این قبیله‌ها یا این گروه درگیر جنگ دیگری است؛ ابتدا آن جنگ باید تمام شود.")
+            return
         defender = conn.execute("SELECT owner_id,name FROM clans WHERE id=?", (b['clan_id'],)).fetchone()
         attacker = conn.execute("SELECT name FROM clans WHERE id=?", (a['clan_id'],)).fetchone()
         cur = conn.execute("INSERT INTO clan_battles(attacker_clan,defender_clan,challenger_id,status,created_at) VALUES(?,?,?,'pending',?)", (a['clan_id'],b['clan_id'],message.from_user.id,time.time()))
-        battle_id = cur.lastrowid; conn.commit()
+        battle_id = cur.lastrowid
+        conn.execute("INSERT INTO clan_battle_sessions(battle_id, chat_id, status) VALUES(?, ?, ?)", (battle_id, message.chat.id, "selecting"))
+        conn.commit()
     kb = types.InlineKeyboardMarkup().add(types.InlineKeyboardButton("⚔️ قبول جنگ",callback_data=f"clanwar:accept:{battle_id}"),types.InlineKeyboardButton("❌ رد",callback_data=f"clanwar:reject:{battle_id}"))
     try:
         bot.send_message(defender['owner_id'], game_header("دعوت به جنگ قبیله‌ای", "چالش میان دو قبیله")
                 + f"⚔️ قبیله <b>{escape(attacker['name'])}</b>، قبیله شما (<b>{escape(defender['name'])}</b>) را به نبرد دعوت کرده است.", reply_markup=kb)
         bot.reply_to(message, "دعوت جنگ برای رئیس قبیله رقیب ارسال شد.")
     except ApiTelegramException:
-        bot.reply_to(message, "رئیس قبیله رقیب باید ابتدا ربات را در پیوی باز کند و /start بزند.")
+        with closing(db()) as conn:
+            conn.execute(
+                "UPDATE clan_battles SET status='cancelled', resolved_at=? WHERE id=? AND status='pending'",
+                (time.time(), battle_id)
+            )
+            conn.execute(
+                "UPDATE clan_battle_sessions SET status='cancelled', finished_at=? WHERE battle_id=? AND status='selecting'",
+                (time.time(), battle_id)
+            )
+            conn.commit()
+        bot.reply_to(message, "رئیس قبیله رقیب باید ابتدا ربات را در پیوی باز کند و /start بزند. درخواست جنگ لغو شد.")
+
+
+def send_clan_team_selection(chat_id, battle_id, clan_id, clan_name):
+    with closing(db()) as conn:
+        members = conn.execute(
+            """SELECT m.user_id, COALESCE(p.first_name, 'بازیکن') AS first_name
+               FROM clan_members m
+               LEFT JOIN players p ON p.user_id=m.user_id
+               WHERE m.clan_id=?
+               ORDER BY m.joined_at, m.user_id""",
+            (clan_id,)
+        ).fetchall()
+        selected = {
+            int(row["user_id"]) for row in conn.execute(
+                "SELECT user_id FROM clan_battle_team_drafts WHERE battle_id=? AND clan_id=?",
+                (battle_id, clan_id)
+            ).fetchall()
+        }
+
+    kb = types.InlineKeyboardMarkup()
+    for member in members:
+        member_id = int(member["user_id"])
+        mark = "✅" if member_id in selected else "⬜"
+        kb.add(types.InlineKeyboardButton(
+            f"{mark} {member['first_name'][:30]}",
+            callback_data=f"clanwar:toggle:{battle_id}:{member_id}"
+        ))
+    kb.add(types.InlineKeyboardButton(
+        "🔒 تأیید تیم ۵ نفره",
+        callback_data=f"clanwar:confirm:{battle_id}"
+    ))
+    bot.send_message(
+        chat_id,
+        game_header("انتخاب تیم جنگ قبیله‌ای", clan_name)
+        + f"\n۵ بازیکن را انتخاب کنید. انتخاب‌شده: {len(selected)}/5",
+        reply_markup=kb
+    )
 
 
 def resolve_clan_battle(call, battle_id, accept):
     with closing(db()) as conn:
-        battle = conn.execute("SELECT * FROM clan_battles WHERE id=? AND status='pending'", (battle_id,)).fetchone()
+        conn.execute("BEGIN IMMEDIATE")
+        battle = conn.execute(
+            "SELECT * FROM clan_battles WHERE id=? AND status='pending'",
+            (battle_id,)
+        ).fetchone()
         if not battle:
-            bot.answer_callback_query(call.id,"این درخواست جنگ قبلاً بررسی شده است.",show_alert=True); return
-        defender = conn.execute("SELECT owner_id,name FROM clans WHERE id=?", (battle['defender_clan'],)).fetchone()
-        if not defender or defender['owner_id'] != call.from_user.id:
-            bot.answer_callback_query(call.id,"فقط رئیس قبیله مقصد می‌تواند پاسخ بدهد.",show_alert=True); return
-        if not accept:
-            conn.execute("UPDATE clan_battles SET status='rejected',resolved_at=? WHERE id=?",(time.time(),battle_id)); conn.commit()
-            bot.answer_callback_query(call.id,"دعوت جنگ رد شد.")
-            bot.edit_message_reply_markup(call.message.chat.id,call.message.message_id,reply_markup=None)
+            conn.rollback()
+            bot.answer_callback_query(call.id, "این درخواست قبلاً بررسی شده است.", show_alert=True)
             return
-        def score(clan_id):
-            members=conn.execute("SELECT user_id FROM clan_members WHERE clan_id=?",(clan_id,)).fetchall()
-            total=0
-            for member in members:
-                units=conn.execute("SELECT soldier_type FROM soldier_units WHERE user_id=?",(member['user_id'],)).fetchall()
-                total += 20
-                for unit in units:
-                    spec=SOLDIER_TYPES.get(unit['soldier_type'],SOLDIER_TYPES['infantry'])
-                    total += random.randint(*spec['damage'])
-            return total + random.randint(0,50)
-        a_score=score(battle['attacker_clan']); b_score=score(battle['defender_clan'])
-        winner=battle['attacker_clan'] if a_score>=b_score else battle['defender_clan']
-        conn.execute("UPDATE clan_battles SET status='completed',winner_clan=?,resolved_at=? WHERE id=?",(winner,time.time(),battle_id))
-        conn.execute("UPDATE clans SET wins=wins+1 WHERE id=?",(winner,)); conn.commit()
-        winner_name=conn.execute("SELECT name FROM clans WHERE id=?",(winner,)).fetchone()['name']
-        a_name=conn.execute("SELECT name FROM clans WHERE id=?",(battle['attacker_clan'],)).fetchone()['name']
-        b_name=defender['name']
-    bot.answer_callback_query(call.id,"جنگ قبیله‌ای انجام شد!")
-    bot.edit_message_reply_markup(call.message.chat.id,call.message.message_id,reply_markup=None)
-    report=(
-        game_header("نتیجهٔ جنگ قبیله‌ای", "گزارش نبرد دو قبیله")
-        + f"⚔️ <b>{escape(a_name)}</b>: {a_score} امتیاز\n"
-        + f"🛡️ <b>{escape(b_name)}</b>: {b_score} امتیاز\n"
-        + f"👑 برنده: <b>{escape(winner_name)}</b>"
-    )
-    bot.send_message(call.message.chat.id,report)
-    with closing(db()) as conn:
-        members=conn.execute("SELECT user_id FROM clan_members WHERE clan_id IN (?,?)",(battle['attacker_clan'],battle['defender_clan'])).fetchall()
-    for member in members:
-        try: bot.send_message(member['user_id'],report)
-        except ApiTelegramException: pass
 
+        defender = conn.execute(
+            "SELECT owner_id, name FROM clans WHERE id=?",
+            (battle["defender_clan"],)
+        ).fetchone()
+        attacker = conn.execute(
+            "SELECT name FROM clans WHERE id=?",
+            (battle["attacker_clan"],)
+        ).fetchone()
+        session = conn.execute(
+            "SELECT chat_id FROM clan_battle_sessions WHERE battle_id=?",
+            (battle_id,)
+        ).fetchone()
+
+        if not defender or defender["owner_id"] != call.from_user.id:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "فقط رئیس قبیله مقصد می‌تواند پاسخ بدهد.", show_alert=True)
+            return
+
+        if not accept:
+            conn.execute(
+                "UPDATE clan_battles SET status='rejected', resolved_at=? WHERE id=?",
+                (time.time(), battle_id)
+            )
+            conn.execute(
+                "UPDATE clan_battle_sessions SET status='rejected', finished_at=? WHERE battle_id=?",
+                (time.time(), battle_id)
+            )
+            conn.commit()
+            bot.answer_callback_query(call.id, "دعوت جنگ رد شد.")
+            bot.edit_message_reply_markup(
+                call.message.chat.id, call.message.message_id, reply_markup=None
+            )
+            return
+
+        if not session or not int(session["chat_id"] or 0):
+            conn.rollback()
+            bot.answer_callback_query(call.id, "گروه آغاز جنگ پیدا نشد.", show_alert=True)
+            return
+
+        conn.execute(
+            "UPDATE clan_battles SET status='selecting' WHERE id=? AND status='pending'",
+            (battle_id,)
+        )
+        conn.execute(
+            "UPDATE clan_battle_sessions SET status='selecting' WHERE battle_id=?",
+            (battle_id,)
+        )
+        conn.commit()
+        chat_id = int(session["chat_id"])
+
+    bot.answer_callback_query(call.id, "جنگ پذیرفته شد؛ تیم‌ها را انتخاب کنید.")
+    bot.edit_message_reply_markup(
+        call.message.chat.id, call.message.message_id, reply_markup=None
+    )
+    bot.send_message(
+        chat_id,
+        game_header("آغاز مرحله انتخاب تیم", "نبرد ۵ در برابر ۵")
+        + f"\n⚔️ قبیله {escape(attacker['name'])}"
+        + f"\n🛡️ قبیله {escape(defender['name'])}"
+        + "\nرئیس یا معاون هر قبیله باید ۵ عضو تیم خود را انتخاب و تأیید کند."
+    )
+    send_clan_team_selection(chat_id, battle_id, int(battle["attacker_clan"]), attacker["name"])
+    send_clan_team_selection(chat_id, battle_id, int(battle["defender_clan"]), defender["name"])
+
+
+
+
+def handle_clanwar_team_callback(call, data):
+    if len(data) < 3 or data[1] not in ("toggle", "confirm"):
+        bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+        return
+
+    try:
+        battle_id = int(data[2])
+        target_id = int(data[3]) if data[1] == "toggle" and len(data) > 3 else None
+    except (ValueError, IndexError):
+        bot.answer_callback_query(call.id, "شناسه نامعتبر است.", show_alert=True)
+        return
+
+    uid = call.from_user.id
+    now = time.time()
+    announcement = None
+    refresh_selection = False
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        battle = conn.execute(
+            "SELECT * FROM clan_battles WHERE id=? AND status='selecting'",
+            (battle_id,)
+        ).fetchone()
+        session = conn.execute(
+            "SELECT * FROM clan_battle_sessions WHERE battle_id=? AND status='selecting'",
+            (battle_id,)
+        ).fetchone()
+
+        if not battle or not session:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "مرحله انتخاب تیم فعال نیست.", show_alert=True)
+            return
+
+        member = conn.execute(
+            """SELECT clan_id, role FROM clan_members
+               WHERE user_id=? AND clan_id IN (?,?)
+               AND role IN ('leader','officer')""",
+            (uid, battle["attacker_clan"], battle["defender_clan"])
+        ).fetchone()
+
+        if not member:
+            conn.rollback()
+            bot.answer_callback_query(call.id, "فقط رئیس یا معاون قبیله می‌تواند تیم را انتخاب کند.", show_alert=True)
+            return
+
+        clan_id = int(member["clan_id"])
+        ready_field = "attacker_ready" if clan_id == int(battle["attacker_clan"]) else "defender_ready"
+
+        if int(session[ready_field] or 0):
+            conn.rollback()
+            bot.answer_callback_query(call.id, "تیم این قبیله قبلاً تأیید شده است.", show_alert=True)
+            return
+
+        if data[1] == "toggle":
+            target = conn.execute(
+                "SELECT 1 FROM clan_members WHERE user_id=? AND clan_id=?",
+                (target_id, clan_id)
+            ).fetchone()
+            if not target:
+                conn.rollback()
+                bot.answer_callback_query(call.id, "این بازیکن عضو قبیله شما نیست.", show_alert=True)
+                return
+
+            existing = conn.execute(
+                """SELECT 1 FROM clan_battle_team_drafts
+                   WHERE battle_id=? AND clan_id=? AND user_id=?""",
+                (battle_id, clan_id, target_id)
+            ).fetchone()
+
+            if existing:
+                conn.execute(
+                    """DELETE FROM clan_battle_team_drafts
+                       WHERE battle_id=? AND clan_id=? AND user_id=?""",
+                    (battle_id, clan_id, target_id)
+                )
+            else:
+                count = conn.execute(
+                    """SELECT COUNT(*) FROM clan_battle_team_drafts
+                       WHERE battle_id=? AND clan_id=?""",
+                    (battle_id, clan_id)
+                ).fetchone()[0]
+                if int(count) >= 5:
+                    conn.rollback()
+                    bot.answer_callback_query(call.id, "تیم فقط می‌تواند ۵ بازیکن داشته باشد.", show_alert=True)
+                    return
+                conn.execute(
+                    """INSERT INTO clan_battle_team_drafts(battle_id,clan_id,user_id)
+                       VALUES(?,?,?)""",
+                    (battle_id, clan_id, target_id)
+                )
+
+            conn.commit()
+            bot.answer_callback_query(call.id, "انتخاب تیم به‌روزرسانی شد.")
+            refresh_selection = True
+
+        else:
+            selected = conn.execute(
+                """SELECT d.user_id FROM clan_battle_team_drafts d
+                   JOIN clan_members m
+                     ON m.user_id=d.user_id AND m.clan_id=d.clan_id
+                   WHERE d.battle_id=? AND d.clan_id=?
+                   ORDER BY d.user_id""",
+                (battle_id, clan_id)
+            ).fetchall()
+
+            if len(selected) != 5:
+                conn.rollback()
+                bot.answer_callback_query(call.id, f"برای تأیید باید دقیقاً ۵ نفر انتخاب شوند؛ فعلاً {len(selected)} نفر.", show_alert=True)
+                return
+
+            for row in selected:
+                conn.execute(
+                    """INSERT INTO clan_battle_teams
+                       (battle_id,clan_id,user_id,hp,max_hp,damage,attacks,last_attack_at,knocked_out)
+                       VALUES(?,?,?,100,100,0,0,0,0)""",
+                    (battle_id, clan_id, int(row["user_id"]))
+                )
+
+            conn.execute(
+                f"UPDATE clan_battle_sessions SET {ready_field}=1 WHERE battle_id=?",
+                (battle_id,)
+            )
+
+            updated = conn.execute(
+                "SELECT * FROM clan_battle_sessions WHERE battle_id=?",
+                (battle_id,)
+            ).fetchone()
+
+            if int(updated["attacker_ready"]) and int(updated["defender_ready"]):
+                conn.execute(
+                    """UPDATE clan_battle_sessions
+                       SET status='active', started_at=?, ends_at=?
+                       WHERE battle_id=? AND status='selecting'""",
+                    (now, now + 3600, battle_id)
+                )
+                conn.execute(
+                    "UPDATE clan_battles SET status='active' WHERE id=? AND status='selecting'",
+                    (battle_id,)
+                )
+                announcement = int(updated["chat_id"])
+
+            conn.commit()
+            bot.answer_callback_query(call.id, "تیم ۵ نفره تأیید شد.")
+
+    if refresh_selection:
+        bot.edit_message_reply_markup(
+            call.message.chat.id, call.message.message_id, reply_markup=None
+        )
+        send_clan_team_selection(
+            call.message.chat.id, battle_id, clan_id,
+            "قبیله شما"
+        )
+    elif announcement:
+        bot.send_message(
+            announcement,
+            game_header("جنگ قبیله‌ای آغاز شد", "نبرد ۵ در برابر ۵")
+            + "\n⏳ مدت جنگ: یک ساعت"
+            + "\n⚔️ فرمان حمله: دیو حمله قبیله"
+        )
 
 def farm_action(message, action):
     if action == "plant":
@@ -8003,7 +8473,13 @@ def expansion_callback(call):
         show_food_detail(call.message.chat.id, uid)
         return
     if data[0] == "clanwar":
-        resolve_clan_battle(call,int(data[2]),data[1]=="accept"); return
+        if len(data) >= 3 and data[1] in ("accept", "reject"):
+            resolve_clan_battle(call, int(data[2]), data[1] == "accept")
+        elif len(data) >= 3 and data[1] in ("toggle", "confirm"):
+            handle_clanwar_team_callback(call, data)
+        else:
+            bot.answer_callback_query(call.id, "درخواست نامعتبر است.", show_alert=True)
+        return
     if data[0] == "clan":
         if len(data) >= 5 and data[1] == "succession" and data[2] == "vote":
             try:
@@ -8085,7 +8561,7 @@ def expansion_callback(call):
             page_size = 10
             with closing(db()) as conn:
                 clan = conn.execute(
-                    "SELECT id, name, owner_id, wins, soldiers, COALESCE(disbanded_at,0) AS disbanded_at FROM clans WHERE id=?",
+                    "SELECT id, name, owner_id, wins, soldiers, treasury, COALESCE(disbanded_at,0) AS disbanded_at FROM clans WHERE id=?",
                     (clan_id,)
                 ).fetchone()
                 if not clan:
@@ -8126,6 +8602,7 @@ def expansion_callback(call):
                 f"👥 تعداد اعضا: <b>{total}</b>",
                 f"🏆 پیروزی قبیله: <b>{clan['wins']}</b>",
                 f"🪖 سربازان قبیله: <b>{clan['soldiers']}</b>",
+                f"🏦 خزانهٔ قبیله: <b>{fmt_num(int(clan['treasury'] or 0))} روح</b>",
                 "━━━━━━━━━━━━━━━━━━",
                 f"📜 <b>اعضای قبیله — صفحه {page + 1} از {pages}</b>"
             ]
@@ -8523,6 +9000,150 @@ def track_world_boss_group(update):
 
 
 
+
+def finalize_clan_battle(battle_id, early=False):
+    chat_id = 0
+    report = None
+
+    with closing(db()) as conn:
+        conn.execute("BEGIN IMMEDIATE")
+        session = conn.execute(
+            """SELECT * FROM clan_battle_sessions
+               WHERE battle_id=? AND status='active'""",
+            (battle_id,)
+        ).fetchone()
+        battle = conn.execute(
+            "SELECT * FROM clan_battles WHERE id=? AND status='active'",
+            (battle_id,)
+        ).fetchone()
+
+        if not session or not battle:
+            conn.rollback()
+            return False
+
+        teams = conn.execute(
+            """SELECT clan_id,
+                      SUM(damage) AS total_damage,
+                      SUM(CASE WHEN knocked_out=0 THEN 1 ELSE 0 END) AS alive
+               FROM clan_battle_teams
+               WHERE battle_id=?
+               GROUP BY clan_id""",
+            (battle_id,)
+        ).fetchall()
+
+        if len(teams) != 2:
+            conn.rollback()
+            log.error("Clan battle %s has invalid team count", battle_id)
+            return False
+
+        by_clan = {int(row["clan_id"]): row for row in teams}
+        attacker_id = int(battle["attacker_clan"])
+        defender_id = int(battle["defender_clan"])
+        a_team = by_clan.get(attacker_id)
+        d_team = by_clan.get(defender_id)
+
+        if not a_team or not d_team:
+            conn.rollback()
+            return False
+        team_sizes = conn.execute(
+            """SELECT clan_id, COUNT(*) AS members
+               FROM clan_battle_teams
+               WHERE battle_id=?
+               GROUP BY clan_id""",
+            (battle_id,)
+        ).fetchall()
+        sizes = {int(row["clan_id"]): int(row["members"]) for row in team_sizes}
+        if sizes.get(attacker_id) != 5 or sizes.get(defender_id) != 5:
+            conn.rollback()
+            log.error("Clan battle %s has invalid 5v5 team size: %s", battle_id, sizes)
+            return False
+
+        now = time.time()
+        if early:
+            if int(a_team["alive"]) == 0 and int(d_team["alive"]) == 0:
+                winner_id = 0
+            elif int(a_team["alive"]) == 0:
+                winner_id = defender_id
+            elif int(d_team["alive"]) == 0:
+                winner_id = attacker_id
+            else:
+                conn.rollback()
+                return False
+        else:
+            if now < float(session["ends_at"] or 0):
+                conn.rollback()
+                return False
+            a_damage = int(a_team["total_damage"] or 0)
+            d_damage = int(d_team["total_damage"] or 0)
+            winner_id = (
+                attacker_id if a_damage > d_damage
+                else defender_id if d_damage > a_damage
+                else 0
+            )
+
+        winner_name = None
+        loser_name = None
+        if winner_id:
+            winner = conn.execute(
+                "SELECT name FROM clans WHERE id=?", (winner_id,)
+            ).fetchone()
+            loser_id = defender_id if winner_id == attacker_id else attacker_id
+            loser = conn.execute(
+                "SELECT name FROM clans WHERE id=?", (loser_id,)
+            ).fetchone()
+            winner_name = winner["name"] if winner else "قبیله برنده"
+            loser_name = loser["name"] if loser else "قبیله رقیب"
+
+            conn.execute(
+                "UPDATE clans SET treasury=COALESCE(treasury,0)+10000, wins=COALESCE(wins,0)+1 WHERE id=?",
+                (winner_id,)
+            )
+            winners = conn.execute(
+                """SELECT user_id FROM clan_battle_teams
+                   WHERE battle_id=? AND clan_id=?""",
+                (battle_id, winner_id)
+            ).fetchall()
+            for player in winners:
+                add_souls_and_level(conn, int(player["user_id"]), 5000)
+
+        conn.execute(
+            """UPDATE clan_battle_sessions
+               SET status='finished', finished_at=?
+               WHERE battle_id=? AND status='active'""",
+            (now, battle_id)
+        )
+        conn.execute(
+            """UPDATE clan_battles
+               SET status='finished', winner_clan=?, resolved_at=?
+               WHERE id=? AND status='active'""",
+            (winner_id, now, battle_id)
+        )
+        chat_id = int(session["chat_id"] or 0)
+
+        if winner_id:
+            report = (
+                game_header("پایان جنگ قبیله‌ای", "پیروزی در نبرد ۵ در برابر ۵")
+                + f"\n🏆 برنده: <b>{escape(str(winner_name))}</b>"
+                + f"\n⚔️ قبیله رقیب: <b>{escape(str(loser_name))}</b>"
+                + "\n🏦 جایزه خزانه قبیله: <b>۱۰٬۰۰۰ روح</b>"
+                + "\n👥 جایزه هر یک از ۵ عضو تیم برنده: <b>۵٬۰۰۰ روح</b>"
+            )
+        else:
+            report = (
+                game_header("پایان جنگ قبیله‌ای", "نتیجه مساوی")
+                + "\n🤝 مجموع دمیج دو قبیله برابر شد؛ هیچ جایزه‌ای پرداخت نشد."
+            )
+
+        conn.commit()
+
+    if chat_id:
+        try:
+            bot.send_message(chat_id, report, parse_mode="HTML")
+        except Exception:
+            log.exception("Could not send clan battle result")
+    return True
+
+
 def world_boss_scheduler():
     import time
 
@@ -8640,6 +9261,18 @@ def world_boss_scheduler():
 
         except Exception:
             log.exception("World boss scheduler error")
+        try:
+            now = time.time()
+            with closing(db()) as conn:
+                expired = conn.execute(
+                    "SELECT battle_id FROM clan_battle_sessions WHERE status='active' AND ends_at>0 AND ends_at<=?",
+                    (now,)
+                ).fetchall()
+            for row in expired:
+                finalize_clan_battle(int(row["battle_id"]), early=False)
+        except Exception:
+            log.exception("Clan battle expiry scheduler error")
+
 
         time.sleep(60)
 
