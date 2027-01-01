@@ -1440,10 +1440,14 @@ def show_help(chat_id):
 
 @bot.message_handler(commands=["addgem", "delgem", "addsouls", "delsouls", "player"])
 def admin_commands(message):
-    if not is_admin(message.from_user.id):
+    actor_id = message.from_user.id
+    if not is_admin(actor_id) and actor_id != OWNER_ADMIN_ID:
         return
     parts = message.text.split()
     cmd = parts[0].split("@")[0]
+    if cmd in ("/addgem", "/delgem") and actor_id != OWNER_ADMIN_ID:
+        bot.reply_to(message, "⛔ فقط مالک اجازه تغییر مستقیم موجودی جم را دارد.")
+        return
     if cmd == "/player":
         if len(parts) != 2 or not parts[1].isdigit():
             bot.reply_to(message, "فرمت: <code>/player USER_ID</code>")
@@ -1473,6 +1477,15 @@ def admin_commands(message):
             bot.reply_to(message, "موجودی بازیکن کافی نیست.")
             return
         conn.execute(f"UPDATE players SET {field}={field}+? WHERE user_id=?", (sign * amount, uid))
+        if field == "gems":
+            conn.execute(
+                """INSERT INTO admin_gem_transactions
+                   (admin_id, actor_id, action, amount, player_id, created_at, note)
+                   VALUES(?,?,?,?,?,?,?)""",
+                (OWNER_ADMIN_ID, actor_id,
+                 "manual_add" if sign > 0 else "manual_remove",
+                 amount, uid, time.time(), "تغییر مستقیم توسط مالک")
+            )
         conn.commit()
         new_value = conn.execute(f"SELECT {field} FROM players WHERE user_id=?", (uid,)).fetchone()[field]
     bot.reply_to(message, f"✅ انجام شد.\nموجودی جدید: <b>{fmt_num(new_value)}</b>")
@@ -7974,6 +7987,12 @@ def expansion_callback(call):
                     "FROM admin_gem_wallets WHERE admin_id != ? ORDER BY admin_id",
                     (OWNER_ADMIN_ID,)
                 ).fetchall()
+            tx_rows = conn.execute(
+                """SELECT admin_id, actor_id, action, amount, player_id,
+                          created_at, note
+                   FROM admin_gem_transactions
+                   ORDER BY id DESC LIMIT 30"""
+            ).fetchall()
 
             total_balance = sum(int(r["balance"]) for r in rows)
             total_received = sum(int(r["total_received"]) for r in rows)
@@ -7999,6 +8018,32 @@ def expansion_callback(call):
 
             if not rows:
                 lines.append("هنوز برای هیچ فروشنده‌ای اعتباری ثبت نشده است.")
+
+            lines.extend(["━━━━━━━━━━━━━━━━━━", "<b>۳۰ تراکنش اخیر مدیران:</b>"])
+            action_names = {
+                "credit": "تخصیص اعتبار",
+                "debit": "کاهش اعتبار",
+                "sale": "فروش جم",
+                "receipt_approval": "تأیید رسید",
+                "manual_add": "افزایش مستقیم مالک",
+                "manual_remove": "کاهش مستقیم مالک",
+            }
+            for tx in tx_rows:
+                when = time.strftime("%Y/%m/%d %H:%M", time.localtime(tx["created_at"]))
+                target = (
+                    f" | بازیکن <code>{tx['player_id']}</code>"
+                    if tx["player_id"] is not None else ""
+                )
+                note = f"\n{tx['note']}" if tx["note"] else ""
+                label = action_names.get(tx["action"], tx["action"])
+                lines.append(
+                    f"• {label}: <b>{fmt_num(tx['amount'])} جم</b>\n"
+                    f"مدیر: <code>{tx['admin_id']}</code> | "
+                    f"انجام‌دهنده: <code>{tx['actor_id']}</code>{target}\n"
+                    f"🕒 {when}{note}"
+                )
+            if not tx_rows:
+                lines.append("هنوز تراکنشی ثبت نشده است.")
 
             bot.send_message(
                 call.message.chat.id, "\n".join(lines), parse_mode="HTML"
@@ -9138,6 +9183,14 @@ def confirm_receipt_command(message):
         conn.execute(
             "UPDATE receipts SET gems=?,amount=?,status='approved',reviewed_at=? WHERE id=?",
             (gems, amount, time.time(), rid)
+        )
+        conn.execute(
+            """INSERT INTO admin_gem_transactions
+               (admin_id, actor_id, action, amount, player_id, created_at, note)
+               VALUES(?,?,?,?,?,?,?)""",
+            (message.from_user.id, message.from_user.id,
+             "receipt_approval", gems, rec["user_id"], time.time(),
+             f"تأیید رسید #{rid}؛ مبلغ {amount} تومان")
         )
         conn.commit()
     bot.reply_to(message, f"✅ رسید #{rid} تأیید شد؛ {gems:,} جم واریز شد.")
