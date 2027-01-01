@@ -90,6 +90,29 @@ WEAPONS = {
     "تفنگ پادشاه دیو": {"price": 1700, "currency": "gems", "damage": (110, 140), "emoji": "👑", "ammo": 1, "ammo_price": 600, "image": "weapons/demon_king_gun.jpg", "description": "قوی‌ترین سلاح قلمرو دیو."},
 }
 
+
+WEAPONS.update({
+    "کلت قدیمی": {"price": 0, "currency": "souls", "damage": (15, 25), "emoji": "🔫", "ammo": 0, "ammo_price": 0, "image": "weapons/dagger.jpg", "description": "سلاح آغازین با مهمات نامحدود."},
+    "رولور": {"price": 1000, "currency": "souls", "damage": (40, 50), "emoji": "🔫", "ammo": 1, "ammo_price": 100, "image": "weapons/shotgun.jpg", "description": "رولور قدرتمند و دقیق."},
+    "کلت سنگین": {"price": 3000, "currency": "souls", "damage": (45, 55), "emoji": "💥", "ammo": 1, "ammo_price": 100, "image": "weapons/heavy_gun.jpg", "description": "کلت سنگین با آسیب بالا."},
+    "ساب‌ماشین": {"price": 5000, "currency": "souls", "damage": (50, 60), "emoji": "🔫", "ammo": 1, "ammo_price": 100, "image": "weapons/rifle.jpg", "description": "سلاح خودکار سریع."},
+    "شاتگان": {"price": 8000, "currency": "souls", "damage": (55, 65), "emoji": "💥", "ammo": 1, "ammo_price": 100, "image": "weapons/shotgun.jpg", "description": "قدرت بالا در نبرد نزدیک."},
+    "رایفل شکاری": {"price": 12000, "currency": "souls", "damage": (60, 70), "emoji": "🎯", "ammo": 1, "ammo_price": 100, "image": "weapons/rifle.jpg", "description": "رایفل مناسب شکار و نبرد."},
+    "اس‌ام‌جی پیشرفته": {"price": 18000, "currency": "souls", "damage": (65, 75), "emoji": "⚡", "ammo": 1, "ammo_price": 100, "image": "weapons/heavy_gun.jpg", "description": "سلاح خودکار پیشرفته."},
+    "رایفل تاکتیکی": {"price": 25000, "currency": "souls", "damage": (70, 80), "emoji": "🎯", "ammo": 1, "ammo_price": 100, "image": "weapons/rifle.jpg", "description": "رایفل تاکتیکی دقیق."},
+    "اسنایپر": {"price": 35000, "currency": "souls", "damage": (75, 85), "emoji": "🎯", "ammo": 1, "ammo_price": 100, "image": "weapons/dragon_gun.jpg", "description": "سلاح دوربرد قدرتمند."},
+    "رایفل افسانه‌ای": {"price": 45000, "currency": "souls", "damage": (80, 90), "emoji": "🐉", "ammo": 1, "ammo_price": 100, "image": "weapons/dragon_gun.jpg", "description": "رایفل افسانه‌ای قلمرو دیو."},
+    "نابودگر": {"price": 60000, "currency": "souls", "damage": (85, 98), "emoji": "👑", "ammo": 1, "ammo_price": 100, "image": "weapons/demon_king_gun.jpg", "description": "سلاح ویرانگر و قدرتمند."},
+    "شمشیر کاتانا": {"price": 2500, "currency": "gems", "damage": (130, 160), "emoji": "⚔️", "ammo": 0, "ammo_price": 0, "image": "weapons/dagger.jpg", "description": "شمشیر ویژه با قدرت بالا و بدون نیاز به فشنگ."},
+})
+
+SHOP_WEAPONS = (
+    "کلت قدیمی", "رولور", "کلت سنگین", "ساب‌ماشین",
+    "شاتگان", "رایفل شکاری", "اس‌ام‌جی پیشرفته",
+    "رایفل تاکتیکی", "اسنایپر", "رایفل افسانه‌ای",
+    "نابودگر", "شمشیر کاتانا",
+)
+
 # Legacy weapons remain recognized so existing players do not lose their equipment.
 for _legacy_name, _legacy_damage in {
     "شمشیر آهنی": (13, 23), "تبر جنگی": (15, 26), "نیزه فولادی": (17, 28),
@@ -1075,10 +1098,10 @@ def register_new_player_referral(user):
         now = time.time()
         conn.execute("""
             INSERT INTO players (
-                user_id, username, first_name, souls,
+                user_id, username, first_name, souls, weapon,
                 hp, max_hp, land_plots, active_at
             )
-            VALUES (?, ?, ?, 20000, 100, 100, 1, ?)
+            VALUES (?, ?, ?, 20000, 'کلت قدیمی', 100, 100, 1, ?)
         """, (
             user.id,
             user.username or "",
@@ -1128,9 +1151,9 @@ def get_player(user, conn=None, track_activity=True):
             active_at = time.time() if track_activity else 0
             conn.execute(
                 """INSERT INTO players
-                   (user_id, username, first_name, souls, hp, max_hp,
+                   (user_id, username, first_name, souls, weapon, hp, max_hp,
                     land_plots, active_at)
-                   VALUES (?, ?, ?, 20000, 100, 100, 1, ?)""",
+                   VALUES (?, ?, ?, 20000, 'کلت قدیمی', 100, 100, 1, ?)""",
                 (
                     user.id,
                     user.username or "",
@@ -1261,7 +1284,8 @@ def vault_keyboard(user_id):
 def shop_keyboard():
     kb = types.InlineKeyboardMarkup(row_width=2)
     buttons = []
-    for weapon, info in WEAPONS.items():
+    for weapon in SHOP_WEAPONS:
+        info = WEAPONS[weapon]
         if info["price"]:
             currency = "جم" if info.get("currency") == "gems" else "روح"
             label = f"{info['emoji']} {weapon} — {fmt_num(info['price'])} {currency} | {info['damage'][0]}-{info['damage'][1]}"
@@ -5635,7 +5659,8 @@ SECTION_INFO = {
 def section_keyboard(section, user_id=None):
     kb = types.InlineKeyboardMarkup(row_width=1)
     if section == "shop":
-        for weapon, info in WEAPONS.items():
+        for weapon in SHOP_WEAPONS:
+            info = WEAPONS[weapon]
             if info["price"]:
                 currency = "جم" if info.get("currency") == "gems" else "روح"
                 kb.add(types.InlineKeyboardButton(f"🔍 {info['emoji']} {weapon} | {fmt_num(info['price'])} {currency}", callback_data="weapon:view:" + weapon))
@@ -8609,17 +8634,40 @@ def expansion_callback(call):
     if data[0] == "ammo":
         qty = max(1, min(100, int(data[2])))
         with closing(db()) as conn:
-            row = conn.execute("SELECT souls,weapon FROM players WHERE user_id=?", (uid,)).fetchone()
-            stats = WEAPONS.get(row['weapon'], WEAPONS['خنجر زنگ‌زده'])
-            if not stats.get('ammo'):
-                bot.answer_callback_query(call.id, "سلاح آغازین مهمات نامحدود دارد.", show_alert=True); return
-            price = qty * int(stats.get('ammo_price',0))
-            if row['souls'] < price:
-                bot.answer_callback_query(call.id, f"برای این بسته {fmt_num(price)} روح لازم داری.", show_alert=True); return
-            conn.execute("UPDATE players SET souls=souls-?, ammo=ammo+? WHERE user_id=?", (price,qty,uid)); conn.commit()
+            conn.execute("BEGIN IMMEDIATE")
+            row = conn.execute("SELECT souls,weapon,ammo FROM players WHERE user_id=?", (uid,)).fetchone()
+            if not row:
+                conn.rollback()
+                bot.answer_callback_query(call.id, "بازیکن پیدا نشد.", show_alert=True)
+                return
+            weapon = row["weapon"]
+            stats = WEAPONS.get(weapon, WEAPONS["خنجر زنگ‌زده"])
+            if not stats.get("ammo"):
+                conn.rollback()
+                bot.answer_callback_query(call.id, "این سلاح مهمات نامحدود دارد.", show_alert=True)
+                return
+            price = qty * int(stats.get("ammo_price", 0))
+            if row["souls"] < price:
+                conn.rollback()
+                bot.answer_callback_query(call.id, f"برای این بسته {fmt_num(price)} روح لازم داری.", show_alert=True)
+                return
+            now = time.time()
+            conn.execute(
+                "INSERT OR IGNORE INTO weapon_inventory(user_id,weapon_key,acquired_at,ammo) VALUES(?,?,?,0)",
+                (uid, weapon, now),
+            )
+            conn.execute(
+                "UPDATE weapon_inventory SET ammo=ammo+? WHERE user_id=? AND weapon_key=?",
+                (qty, uid, weapon),
+            )
+            conn.execute(
+                "UPDATE players SET souls=souls-?, ammo=ammo+? WHERE user_id=?",
+                (price, qty, uid),
+            )
+            conn.commit()
         bot.answer_callback_query(call.id, f"{qty} فشنگ خریداری شد.")
         nav_save(call.message.chat.id, uid, "section:shop", push=False)
-        send_section(call.message.chat.id,"shop",uid); return
+        send_section(call.message.chat.id, "shop", uid); return
     if data[0] == "crop" and data[1] == "plant":
         plant_crop(uid,data[2],call.message.chat.id,call); return
     if data[0] == "crop" and data[1] == "view":
