@@ -2391,7 +2391,6 @@ def handle_attack(message):
         f"💥 دمیج واردشده: <b>{damage}</b>\n"
         f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{target_max_hp}</b>\n"
         f"👻 مجموع روح به‌دست‌آمده: <b>+{fmt_num(reward + loot)} روح</b>\n"
-        f"🔥 روح سوخته‌شده از غنیمت: <b>{fmt_num(burned_loot)}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━"
     )
     if new_hp <= 0:
