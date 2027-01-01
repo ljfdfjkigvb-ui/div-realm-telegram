@@ -4575,6 +4575,10 @@ def text_router(message):
                     "SELECT COUNT(*) FROM players WHERE active_at >= ?",
                     (now - 7 * 86400,)
                 ).fetchone()[0]
+                active_5m = conn.execute(
+                    "SELECT COUNT(*) FROM players WHERE active_at >= ?",
+                    (now - 5 * 60,)
+                ).fetchone()[0]
                 groups_7d = conn.execute(
                     """SELECT COUNT(*) FROM feature_world_boss_groups
                        WHERE active=1 AND last_seen >= ?""",
@@ -4583,11 +4587,15 @@ def text_router(message):
 
             bot.reply_to(
                 message,
-                "📊 آمار قلمرو دیو\\n\\n"
-                f"👥 کل بازیکنان: {total:,}\\n"
-                f"🟢 فعال در ۲۴ ساعت اخیر: {active_24h:,}\\n"
-                f"🔥 فعال در ۷ روز اخیر: {active_7d:,}\\n"
-                f"🏰 گروه‌های فعال در ۷ روز اخیر: {groups_7d:,}"
+                "📊 <b>آمار قلمرو دیو</b>\n"
+                "━━━━━━━━━━━━━━━━━━\n"
+                f"👥 کل بازیکنان ثبت‌شده: <b>{total:,}</b>\n"
+                f"🟢 فعال در ۲۴ ساعت اخیر: <b>{active_24h:,}</b>\n"
+                f"🔥 فعال در ۷ روز اخیر: <b>{active_7d:,}</b>\n"
+                f"⚡ فعال در ۵ دقیقهٔ اخیر: <b>{active_5m:,}</b>\n"
+                f"🏰 گروه‌های فعال در ۷ روز اخیر: <b>{groups_7d:,}</b>\n"
+                "━━━━━━━━━━━━━━━━━━",
+                parse_mode="HTML"
             )
         except Exception:
             log.exception("Game statistics panel failed")
