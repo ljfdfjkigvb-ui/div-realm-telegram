@@ -430,6 +430,12 @@ def init_db():
             CREATE TABLE IF NOT EXISTS ui_owners (chat_id INTEGER NOT NULL, message_id INTEGER NOT NULL, user_id INTEGER NOT NULL, PRIMARY KEY(chat_id,message_id));
         """)
         conn.executescript("""
+            CREATE TABLE IF NOT EXISTS daily_soul_transfers (
+                sender_id INTEGER NOT NULL,
+                day_key TEXT NOT NULL,
+                amount INTEGER NOT NULL DEFAULT 0,
+                PRIMARY KEY(sender_id, day_key)
+            );
             CREATE TABLE IF NOT EXISTS weapon_inventory (
                 user_id INTEGER NOT NULL,
                 weapon_key TEXT NOT NULL,
@@ -2339,7 +2345,9 @@ def handle_attack(message):
     armor_percent = armor_reduction(armor_name)
     damage = max(1, round(raw_damage * (100 - armor_percent) / 100))
     reward = damage * SOULS_PER_DAMAGE
-    loot = min(max(0, int(t["souls"])), max(0, damage * 5 * max(0, int(t["souls"])) // 10000))
+    loot_total = min(max(0, int(t["souls"])), max(0, damage * 5 * max(0, int(t["souls"])) // 10000))
+    loot = loot_total * 30 // 100
+    burned_loot = loot_total - loot
     new_hp = max(0, int(t["hp"]) - damage)
     death_time = now if new_hp <= 0 else 0
     with closing(db()) as conn:
@@ -2349,7 +2357,7 @@ def handle_attack(message):
         )
         conn.execute(
             "UPDATE players SET hp=?, death_time=?, souls=souls-? WHERE user_id=?",
-            (new_hp, death_time, loot, target.id)
+            (new_hp, death_time, loot_total, target.id)
         )
         if new_hp <= 0:
             conn.execute("UPDATE players SET wins=wins+1 WHERE user_id=?", (attacker.id,))
@@ -2370,6 +2378,7 @@ def handle_attack(message):
         f"💥 دمیج واردشده: <b>{damage}</b>\n"
         f"❤️ جان باقی‌مانده هدف: <b>{new_hp}/{target_max_hp}</b>\n"
         f"👻 مجموع روح به‌دست‌آمده: <b>+{fmt_num(reward + loot)} روح</b>\n"
+        f"🔥 روح سوخته‌شده از غنیمت: <b>{fmt_num(burned_loot)}</b> روح\n"
         "━━━━━━━━━━━━━━━━━━"
     )
     if new_hp <= 0:
@@ -5319,6 +5328,23 @@ def text_router(message):
                 bot.reply_to(message, "موجودی روح تو برای این انتقال کافی نیست.")
                 return
 
+            day_key = time.strftime("%Y-%m-%d", time.gmtime())
+            daily = conn.execute(
+                "SELECT amount FROM daily_soul_transfers WHERE sender_id=? AND day_key=?",
+                (sender_id, day_key)
+            ).fetchone()
+            used_today = int(daily["amount"]) if daily else 0
+            remaining_today = max(0, 20000 - used_today)
+            if amount > remaining_today:
+                conn.rollback()
+                bot.reply_to(
+                    message,
+                    f"⛔ سقف انتقال روزانه ۲۰٬۰۰۰ روح است.\n"
+                    f"امروز {fmt_num(used_today)} روح انتقال داده‌ای و فقط "
+                    f"{fmt_num(remaining_today)} روح دیگر می‌توانی منتقل کنی."
+                )
+                return
+
             cur = conn.execute(
                 "UPDATE players SET souls=souls-? WHERE user_id=? AND souls>=?",
                 (amount, sender_id, amount)
@@ -5328,6 +5354,13 @@ def text_router(message):
                 bot.reply_to(message, "انتقال انجام نشد؛ موجودی را دوباره بررسی کن.")
                 return
 
+            conn.execute(
+                """INSERT INTO daily_soul_transfers(sender_id, day_key, amount)
+                   VALUES(?,?,?)
+                   ON CONFLICT(sender_id, day_key)
+                   DO UPDATE SET amount=amount+excluded.amount""",
+                (sender_id, day_key, amount)
+            )
             gained_levels = add_souls_and_level(
                 conn, recipient_id, amount
             )
