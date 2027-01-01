@@ -4626,27 +4626,46 @@ def text_router(message):
                         completed_at REAL NOT NULL
                     )
                 """)
+                action_key = "balance_caps_20270101_v1"
                 done = conn.execute(
                     "SELECT 1 FROM div_realm_maintenance WHERE action=?",
-                    ("souls_20000_levels_10000",)
+                    (action_key,)
                 ).fetchone()
                 if done:
                     conn.rollback()
                     bot.reply_to(message, "این اصلاح قبلاً انجام شده و دوباره اجرا نمی‌شود.")
                     return
 
-                conn.execute("UPDATE players SET souls=20000")
-                conn.execute("UPDATE players SET level=10000 WHERE level>10000")
+                changed_levels = conn.execute(
+                    "UPDATE players SET level=8000 WHERE level>8000"
+                ).rowcount
+                changed_souls = conn.execute(
+                    "UPDATE players SET souls=10000 WHERE souls>10000"
+                ).rowcount
+                changed_vaults = conn.execute(
+                    "UPDATE players SET vault=10000 WHERE vault>10000"
+                ).rowcount
+                changed_gems = conn.execute(
+                    "UPDATE players SET gems=8000 WHERE gems>8000"
+                ).rowcount
+                changed_treasuries = conn.execute(
+                    "UPDATE clans SET treasury=10000 WHERE treasury>10000"
+                ).rowcount
+
                 conn.execute(
                     "INSERT INTO div_realm_maintenance(action, completed_at) VALUES (?, ?)",
-                    ("souls_20000_levels_10000", time.time())
+                    (action_key, time.time())
                 )
                 conn.commit()
 
             bot.reply_to(
                 message,
-                f"✅ اصلاح انجام شد.\nتعداد بازیکنان: {players_count:,}\n"
-                f"موجودی روح همه: ۲۰٬۰۰۰\nسطح‌های بالاتر از ۱۰٬۰۰۰ اصلاح شدند.\n"
+                f"✅ اصلاح انجام شد. تعداد بازیکنان: {players_count:,}\\n"
+                f"لول اصلاح‌شده: {changed_levels:,}\\n"
+                f"روح کیف پول: {changed_souls:,}\\n"
+                f"خزانه شخصی: {changed_vaults:,}\\n"
+                f"جم اصلاح‌شده: {changed_gems:,}\\n"
+                f"خزانه قبیله: {changed_treasuries:,}\\n"
                 f"نسخه پشتیبان: {backup_path}"
             )
         except Exception:
