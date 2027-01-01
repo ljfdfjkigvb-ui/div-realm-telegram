@@ -4583,6 +4583,31 @@ def text_router(message):
                        WHERE active=1 AND last_seen >= ?""",
                     (now - 7 * 86400,)
                 ).fetchone()[0]
+                group_rows = conn.execute(
+                    """SELECT group_id, group_title
+                       FROM feature_world_boss_groups
+                       WHERE active=1 AND last_seen >= ?
+                       ORDER BY last_seen DESC LIMIT 20""",
+                    (now - 7 * 86400,)
+                ).fetchall()
+
+            group_lines = []
+            for group in group_rows:
+                gid = int(group["group_id"])
+                title = escape(str(group["group_title"] or "گروه بدون نام"))
+                link = ""
+                try:
+                    chat = bot.get_chat(gid)
+                    username = getattr(chat, "username", None)
+                    invite = getattr(chat, "invite_link", None)
+                    url = f"https://t.me/{username}" if username else invite
+                    if url:
+                        link = f' | <a href="{escape(str(url), quote=True)}">بازکردن گروه</a>'
+                except Exception:
+                    pass
+                group_lines.append(f"• {title} | آیدی: <code>{gid}</code>{link}")
+
+            groups_detail = "\\n".join(group_lines) if group_lines else "گروهی ثبت نشده است."
 
             bot.reply_to(
                 message,
@@ -4593,6 +4618,8 @@ def text_router(message):
                 f"🔥 فعال در ۷ روز اخیر: <b>{active_7d:,}</b>\n"
                 f"⚡ فعال در ۵ دقیقهٔ اخیر: <b>{active_5m:,}</b>\n"
                 f"🏰 گروه‌های فعال در ۷ روز اخیر: <b>{groups_7d:,}</b>\n"
+                "📋 <b>فهرست گروه‌ها (۲۰ مورد آخر):</b>\\n"
+                f"{groups_detail}\\n"
                 "━━━━━━━━━━━━━━━━━━",
                 parse_mode="HTML"
             )
