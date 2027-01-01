@@ -138,30 +138,76 @@ def armor_reduction(armor_name):
     return 0
 
 
-SKIN_WEAPONS = [
+# اسکین‌های قدیمی؛ شناسه‌ها و تصاویر قبلی حفظ می‌شوند
+_LEGACY_SKIN_WEAPONS = [
     "تفنگ شکاری", "تفنگ جنگی", "تفنگ سنگین", "تفنگ اژدها", "تفنگ پادشاه دیو"
 ]
-_SKIN_NAMES = [
+_LEGACY_SKIN_NAMES = [
     ["شعله سرخ", "یخ‌بندان", "سم سبز", "طلای سلطنتی", "آذرخش", "ابسیدین", "ستاره شب"],
     ["استتار جنگل", "کویر سرخ", "یخ قطبی", "خونین", "پالس برقی", "طلایی", "خلأ"],
     ["گدازه", "یخچال", "خطر زرد", "فولاد سیاه", "دوزخ", "پلاسما", "فرمانروا"],
     ["اژدهای یاقوتی", "اژدهای کبود", "اژدهای زمردی", "اژدهای سایه", "مروارید", "طوفان", "آسمانی"],
     ["تاج خون", "سایه پادشاه", "تخت زرین", "چاه خلأ", "آتش جهنم", "کیهانی", "فرّه دیو"]
 ]
+_LEGACY_SKIN_DIRS = ["shotgun", "battle_rifle", "heavy_gun", "dragon_gun", "demon_king_gun"]
+_LEGACY_SKIN_PRICES = [9000, 11000, 13000, 15000, 17000, 19000, 22000]
 _SKIN_BONUSES = [5, 10, 15, 20, 25, 30, 35]
-_SKIN_PRICES = [9000, 11000, 13000, 15000, 17000, 19000, 22000]
+
 SKIN_CATALOG = {}
-for _wi, _weapon in enumerate(SKIN_WEAPONS):
-    for _si, _name in enumerate(_SKIN_NAMES[_wi]):
+for _wi, _weapon in enumerate(_LEGACY_SKIN_WEAPONS):
+    for _si, _name in enumerate(_LEGACY_SKIN_NAMES[_wi]):
         _key = f"skin_{_wi+1}_{_si+1}"
         SKIN_CATALOG[_key] = {
-            "weapon": _weapon,
-            "name": _name,
+            "weapon": _weapon, "name": _name,
             "bonus": _SKIN_BONUSES[_si],
-            "price": _SKIN_PRICES[_si],
-            "image": f"weapon_skins/{['shotgun', 'battle_rifle', 'heavy_gun', 'dragon_gun', 'demon_king_gun'][_wi]}/{_key}.jpg"
+            "price": _LEGACY_SKIN_PRICES[_si],
+            "image": f"weapon_skins/{_LEGACY_SKIN_DIRS[_wi]}/{_key}.jpg"
         }
-del _wi, _si, _weapon, _name, _key
+
+# دوازده سلاح فعلی فروشگاه؛ هفت اسکین برای هر سلاح
+SKIN_WEAPONS = [
+    "کلت قدیمی", "رولور", "کلت سنگین", "ساب‌ماشین",
+    "شاتگان", "رایفل شکاری", "اس‌ام‌جی پیشرفته",
+    "رایفل تاکتیکی", "اسنایپر", "رایفل افسانه‌ای",
+    "نابودگر", "شمشیر کاتانا"
+]
+_SKIN_DIRS = [
+    "old_pistol", "revolver", "heavy_pistol", "submachine",
+    "shotgun_v2", "hunting_rifle", "advanced_smg",
+    "tactical_rifle", "sniper", "legendary_rifle",
+    "destroyer", "katana"
+]
+_SKIN_NAMES = [
+    ["آتش سرخ", "یخ نقره‌ای", "سم زمردی", "طلای سلطنتی", "آذرخش", "ابسیدین", "ستاره شب"],
+    ["کلاغ سیاه", "شعله سرخ", "نقره ماه", "شکارچی", "آذرخش", "طلای خونین", "روح غرب"],
+    ["فولاد سیاه", "دوزخ", "یخ‌شکن", "خطر زرد", "پالس برقی", "تایتان", "ویرانگر"],
+    ["استتار جنگل", "کویر سرخ", "یخ قطبی", "شبح", "پالس", "طلایی", "خلأ"],
+    ["شکارچی شب", "گدازه", "یخچال", "خطر زرد", "فولاد سیاه", "پلاسما", "فرمانروا"],
+    ["چوبین", "استتار سبز", "شکارچی برفی", "شبح", "آذرخش", "طلایی", "تک‌تیرانداز"],
+    ["نئون آبی", "سم سبز", "آتش", "فولاد سیاه", "پالس", "سایبر", "طوفان"],
+    ["استتار تاکتیکی", "یخ قطبی", "خونین", "شبح", "آذرخش", "طلایی", "فرمانده"],
+    ["ماه‌گرفته", "شکارچی", "یخ سیاه", "اژدهای سرخ", "روح", "کیهانی", "مرگ خاموش"],
+    ["اژدهای یاقوتی", "اژدهای کبود", "اژدهای زمردی", "اژدهای سایه", "مروارید", "طوفان", "آسمانی"],
+    ["تاج خون", "سایه پادشاه", "تخت زرین", "چاه خلأ", "آتش جهنم", "کیهانی", "فرّه ویرانی"],
+    ["سامورایی سرخ", "باد یخی", "اژدهای سیاه", "شعله آبی", "ماه خونین", "روح طلایی", "کاتانای آسمانی"]
+]
+_SKIN_PRICE_FACTORS = [0.20, 0.30, 0.40, 0.50, 0.65, 0.80, 1.00]
+
+for _wi, _weapon in enumerate(SKIN_WEAPONS):
+    _damage = WEAPONS[_weapon]["damage"]
+    _avg = (int(_damage[0]) + int(_damage[1])) / 2
+    _top_price = max(1000, min(10000, round((_avg / 145) * 10000 / 100) * 100))
+    for _si, _name in enumerate(_SKIN_NAMES[_wi]):
+        _key = f"new_skin_{_wi+1:02d}_{_si+1:02d}"
+        _price = max(100, round((_top_price * _SKIN_PRICE_FACTORS[_si]) / 100) * 100)
+        SKIN_CATALOG[_key] = {
+            "weapon": _weapon, "name": _name,
+            "bonus": _SKIN_BONUSES[_si],
+            "price": _price,
+            "image": f"weapon_skins/{_SKIN_DIRS[_wi]}/{_key}.jpg"
+        }
+
+del _wi, _si, _weapon, _name, _key, _damage, _avg, _top_price, _price
 
 CROPS = {
     "wheat": {"name": "گندم", "emoji": "🌾", "hours": 6, "yield": 10, "seed_price": 100, "image": "crops/wheat.jpg"},
