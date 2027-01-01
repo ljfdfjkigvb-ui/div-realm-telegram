@@ -5647,6 +5647,12 @@ def section_keyboard(section, user_id=None):
     elif section == "health":
         kb.add(types.InlineKeyboardButton("💚 خرید ارتقای سلامتی", callback_data="health:upgrade"))
     elif section == "clan":
+        kb.add(types.InlineKeyboardButton("👥 قبیله من و اعضا", callback_data="clan:mine"))
+        kb.add(types.InlineKeyboardButton("🏰 ساخت قبیله", callback_data="clan:hint:create"))
+        kb.add(types.InlineKeyboardButton("🤝 دعوت عضو", callback_data="clan:hint:invite"))
+        kb.add(types.InlineKeyboardButton("⭐ انتخاب معاون", callback_data="clan:hint:officer"))
+        kb.add(types.InlineKeyboardButton("⚔️ نبرد با قبیله رقیب", callback_data="clan:hint:battle"))
+        kb.add(types.InlineKeyboardButton("🚪 خروج از قبیله", callback_data="clan:hint:leave"))
         kb.add(types.InlineKeyboardButton("📜 راهنمای کامل قوانین قبیله", callback_data="clan:how"))
         kb.add(types.InlineKeyboardButton("🏆 رتبه قبیله‌ها", callback_data="clan:rank"))
     if section != "clan":
@@ -8729,6 +8735,29 @@ def expansion_callback(call):
                 return
             vote_clan_succession(call, request_id, vote)
             return
+        if data[1] == "mine":
+            with closing(db()) as conn:
+                membership = conn.execute(
+                    "SELECT clan_id FROM clan_members WHERE user_id=?", (uid,)
+                ).fetchone()
+            if not membership:
+                bot.answer_callback_query(call.id, "هنوز عضو هیچ قبیله‌ای نیستی.", show_alert=True)
+                return
+            data = ["clan", "view", str(membership["clan_id"]), "0"]
+
+        if len(data) >= 3 and data[1] == "hint":
+            hints = {
+                "create": "برای ساخت قبیله بنویس:\nدیو قبیله ساخت نام قبیله",
+                "invite": "برای دعوت، به پیام بازیکن موردنظر پاسخ بده و بنویس:\nدیو دعوت",
+                "officer": "برای انتخاب معاون، به پیام عضو قبیله پاسخ بده و بنویس:\nدیو معاون",
+                "battle": "برای شروع جنگ، به پیام یکی از اعضای قبیله رقیب پاسخ بده و بنویس:\nدیو جنگ قبیله",
+                "leave": "برای خروج از قبیله بنویس:\nدیو خروج قبیله",
+            }
+            bot.answer_callback_query(
+                call.id, hints.get(data[2], "فرمان نامعتبر است."), show_alert=True
+            )
+            return
+
         if data[1] == "how":
             nav_save(call.message.chat.id, uid, "clan:how")
             guide = (
@@ -8797,8 +8826,13 @@ def expansion_callback(call):
 
             page_size = 10
             with closing(db()) as conn:
+                clan_columns = {
+                    row["name"] for row in conn.execute("PRAGMA table_info(clans)").fetchall()
+                }
+                treasury_expr = "treasury" if "treasury" in clan_columns else "0 AS treasury"
                 clan = conn.execute(
-                    "SELECT id, name, owner_id, wins, soldiers, treasury, COALESCE(disbanded_at,0) AS disbanded_at FROM clans WHERE id=?",
+                    f"SELECT id, name, owner_id, wins, soldiers, {treasury_expr}, "
+                    "COALESCE(disbanded_at,0) AS disbanded_at FROM clans WHERE id=?",
                     (clan_id,)
                 ).fetchone()
                 if not clan:
@@ -8815,7 +8849,7 @@ def expansion_callback(call):
                         WHEN 'officer' THEN 1
                         ELSE 2
                     END, COALESCE(p.first_name, '')
-                """, (clan_id, clan["disbanded_at"])).fetchall()
+                """, (clan_id,)).fetchall()
 
             total = len(members)
             pages = max(1, (total + page_size - 1) // page_size)
